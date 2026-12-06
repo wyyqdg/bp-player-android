@@ -131,6 +131,22 @@ public final class GlassButton extends Drawable implements View.OnAttachStateCha
     public static boolean isGlass(View owner) { return drawable(owner) != null; }
 
     /**
+     * The radius this glass button actually draws with, in pixels, so a focus ring can match
+     * the button instead of drawing a fixed corner over a capsule. -1 when not glass.
+     */
+    public static float effectiveRadiusPx(View owner) {
+        GlassButton value = drawable(owner);
+        if (value == null || owner == null) return -1f;
+        try {
+            int w = owner.getWidth(), h = owner.getHeight();
+            if (w <= 0 || h <= 0) return -1f;
+            return value.radius(Theme.get(), w, h);
+        } catch (Throwable t) {
+            return -1f;
+        }
+    }
+
+    /**
      * Switch one button between optical glass and frost. Rendering decision, not a theme
      * value: the player drawer frosts its search buttons while the home bar stays glass.
      */

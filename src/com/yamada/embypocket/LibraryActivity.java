@@ -28,7 +28,7 @@ import java.util.List;
 import java.util.Map;
 
 /** Library grid: one Emby library (or a folder) as a poster grid, paged on scroll. */
-public class LibraryActivity extends Activity {
+public class LibraryActivity extends TvActivity {
 
     private static final String E_SERVER   = "server_id";
     private static final String E_LIBRARY  = "library_id";

@@ -36,6 +36,11 @@ final class Playback {
         String itemId = "";
         /** True when this file's audio cannot be decoded here (AC-3 / E-AC-3 / DTS / TrueHD). */
         boolean audioUnsupported;
+        /**
+         * Set when the picture is too large for this device and the server offered no
+         * transcode. Playing it anyway means a black screen, so the caller says so instead.
+         */
+        boolean tooLarge;
     }
 
     static Target resolve(Server s, String itemId, String mediaSourceId) {
@@ -47,7 +52,10 @@ final class Playback {
         t.mediaSourceId = mediaSourceId == null ? "" : mediaSourceId.trim();
 
         JSONObject pi = null;
-        try { pi = EmbyApi.playbackInfo(s, itemId, t.mediaSourceId, startTicks); } catch (Exception ignored) {}
+        try {
+            if (TvUi.isTv(PocketApp.ctx())) EmbyApi.reportCapabilities(s);
+            pi = EmbyApi.playbackInfo(s, itemId, t.mediaSourceId, startTicks);
+        } catch (Exception ignored) {}
         JSONObject j = pi == null ? null : pi.optJSONObject("json");
         JSONArray sources = j == null ? null : j.optJSONArray("MediaSources");
 
@@ -61,6 +69,11 @@ final class Playback {
             JSONObject src = selectSource(sources, t.mediaSourceId);
             if (src == null && !t.mediaSourceId.isEmpty()) return t;
             if (src != null) {
+                android.util.Log.i("EP_PLAY", "src dp=" + src.optBoolean("SupportsDirectPlay")
+                        + " ds=" + src.optBoolean("SupportsDirectStream")
+                        + " tw=" + !src.optString("TranscodingUrl", "").isEmpty()
+                        + " big=" + VideoCaps.exceedsDevice(src)
+                        + " max=" + java.util.Arrays.toString(VideoCaps.maxFrame()));
                 t.liveStreamId = src.optString("LiveStreamId", "");
                 t.runtimeTicks = src.optLong("RunTimeTicks", 0);
                 Object sourceId = src.opt("Id");
@@ -72,11 +85,29 @@ final class Playback {
                 if (!c.isEmpty()) t.container = c;
 
                 String transcode = src.optString("TranscodingUrl", "");
-                // AC-3 / E-AC-3 / DTS / TrueHD: this phone has no decoder for it, so the
-                // untouched file would start, show video, and either drop the audio track or
-                // fail outright. Take the server's audio-only transcode instead - the video is
-                // still copied, so this costs one audio encode and keeps seek behaviour.
-                if (!AudioCaps.sourceAudioPlayable(src) && !transcode.isEmpty()) {
+                // Resolution guard. A 4K HEVC frame handed to a 1080p decoder renders black
+                // while the clock runs, and some servers answer such a file with a direct-play
+                // URL no matter what the profile asked for. On television we therefore take
+                // the server's transcode when it exists and otherwise request one ourselves.
+                boolean tooBig = VideoCaps.exceedsDevice(src);
+                boolean tv = TvUi.isTv(PocketApp.ctx());
+                if (tooBig && !transcode.isEmpty()) {
+                    t.url = absolute(s, transcode);
+                    t.playMethod = "Transcode";
+                } else if (tooBig) {
+                    // Servers that ignore CodecProfiles still respect direct-play capability,
+                    // so ask once more with this source's codec withheld.
+                    String dropped = transcodeAfterDroppingCodec(s, itemId, t, src);
+                    if (!dropped.isEmpty()) {
+                        t.url = absolute(s, dropped);
+                        t.playMethod = "Transcode";
+                    } else if (tv) {
+                        // No downscaled stream on offer: a remux of the original would still
+                        // be too large (and some accounts are not allowed to remux at all),
+                        // so stop here and let the caller explain the choice of versions.
+                        t.tooLarge = true;
+                    }
+                } else if (!AudioCaps.sourceAudioPlayable(src) && !transcode.isEmpty()) {
                     t.url = absolute(s, transcode);
                     t.playMethod = "Transcode";
                 } else {
@@ -109,7 +140,7 @@ final class Playback {
         }
 
         // ---- 2. no media source at all: a Series/Season/Folder has no file of its own
-        if (t.url.isEmpty() && t.mediaSourceId.isEmpty()) {
+        if (t.url.isEmpty() && !t.tooLarge && t.mediaSourceId.isEmpty()) {
             String child = firstPlayableChild(s, itemId);
             if (child != null && !child.isEmpty() && !child.equals(itemId)) {
                 Target inner = resolve(s, child, "", 0);
@@ -121,7 +152,7 @@ final class Playback {
         }
 
         // ---- 3. PlaybackInfo failed for a real file: ask the item for its container
-        if (t.url.isEmpty()) {
+        if (t.url.isEmpty() && !t.tooLarge) {
             String c = t.container == null || t.container.isEmpty() ? itemContainer(s, itemId) : t.container;
             if (c != null && !c.isEmpty()) {
                 t.container = c;
@@ -131,13 +162,45 @@ final class Playback {
         }
 
         // ---- 4. classic static stream route
-        if (t.url.isEmpty() && t.container != null && !t.container.isEmpty()) {
+        if (t.url.isEmpty() && !t.tooLarge && t.container != null && !t.container.isEmpty()) {
             t.url = EmbyApi.url(s, "Videos/" + itemId + "/stream." + t.container,
                     "Static=true" + (t.mediaSourceId.isEmpty() ? "" : "&MediaSourceId=" + EmbyApi.enc(t.mediaSourceId)));
         }
         if(t.playSessionId.isEmpty()) t.playSessionId=queryValue(t.url,"PlaySessionId");
         if (t.url != null && t.url.isEmpty()) t.url = "";
         return t;
+    }
+
+    /**
+     * Re-ask PlaybackInfo with this source's video codec withheld from DirectPlayProfiles.
+     *
+     * Emby builds that ignore CodecProfiles resolution conditions still refuse direct play
+     * once the codec is not advertised, so the answer carries a TranscodingUrl. The new
+     * PlaySessionId is kept, because the transcode session belongs to that response.
+     */
+    private static String transcodeAfterDroppingCodec(Server s, String itemId, Target t, JSONObject src) {
+        String codec = VideoCaps.sourceVideoCodec(src);
+        if (codec == null || codec.trim().isEmpty()) return "";
+        try {
+            JSONObject again = EmbyApi.playbackInfo(s, itemId, t.mediaSourceId, 0, codec);
+            JSONObject jj = again == null ? null : again.optJSONObject("json");
+            JSONArray list = jj == null ? null : jj.optJSONArray("MediaSources");
+            if (list == null || list.length() == 0) return "";
+            JSONObject alt = selectSource(list, t.mediaSourceId);
+            if (alt == null) alt = list.optJSONObject(0);
+            if (alt == null) return "";
+            String url = alt.optString("TranscodingUrl", "");
+            String session = jj.optString("PlaySessionId", "");
+            if (!session.isEmpty()) t.playSessionId = session;
+            String id = alt.optString("Id", "");
+            if (!id.isEmpty()) t.mediaSourceId = id;
+            android.util.Log.i("EP_PLAY", "retry drop=" + codec + " tw=" + !url.isEmpty()
+                    + " dp=" + alt.optBoolean("SupportsDirectPlay")
+                    + " ds=" + alt.optBoolean("SupportsDirectStream"));
+            return url;
+        } catch (Exception e) {
+            return "";
+        }
     }
 
     /** No silent source switch: an explicit id either matches or returns null. */
@@ -271,6 +334,18 @@ final class Playback {
             // reuse, exactly like the reference client. No loopback hop in the play path.
             String playUrl = t.url;
             android.util.Log.i("EP_PLAY", "resolved item=" + realItemId + " msid=" + t.mediaSourceId);
+
+            if (t.tooLarge) {
+                android.util.Log.w("EP_PLAY", "too large item=" + itemId + " and no transcode offered");
+                new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+                    try {
+                        android.widget.Toast.makeText(app,
+                                "该片源分辨率超出本机解码能力，服务器未提供转码；请在详情页选择其他版本",
+                                android.widget.Toast.LENGTH_LONG).show();
+                    } catch (Exception ignored) {}
+                });
+                return;
+            }
 
             if (playUrl == null || playUrl.isEmpty()) {
                 // Nothing playable came back -- almost always a Series/Folder id

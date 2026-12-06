@@ -45,7 +45,7 @@ import java.util.Map;
  * Built-in player screen. Owns all chrome and switches between the ExoPlayer and
  * libmpv kernels at runtime; nothing here hands playback to an external app.
  */
-public class PlayerActivity extends Activity implements PlaybackBackend.Listener {
+public class PlayerActivity extends TvActivity implements PlaybackBackend.Listener {
 
     public static final String EXTRA_URL = "url";
     public static final String EXTRA_TITLE = "title";

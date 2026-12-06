@@ -1,20 +1,52 @@
 # BP PLAYER · Android TV / Android 6.0 适配说明
 
-本分支在 `Main8986/bp-player-android` 基础上做了两件事：
+本分支基于 `Main8986/bp-player-android`，一次源码出两个包：
 
-1. **最低系统从 Android 8.0（API 26）下探到 Android 6.0（API 23）**
-2. **增加 Android TV 入口与遥控器焦点层**（不引入 Leanback / Compose 依赖，手机行为不变）
+| 包名 | 用途 | 与上游的关系 |
+| --- | --- | --- |
+| `com.YellowGoose.BaiPiao` | 手机版 | 界面与行为保持上游原样，所有电视分支都由 `TvUi.isTv()` 挡住 |
+| `com.YellowGoose.BaiPiao.tv` | 电视版 | 独立电视界面（左侧导航栏 + 焦点层），可与手机版同时安装 |
+
+最低系统：**Android 6.0（API 23）**，编译 SDK 34。
 
 ---
 
-## 一、API 23 兼容改动
+## 一、构建
 
-`build.sh` 两处构建参数已改为 API 23：
+工具链：JDK 17 + Gradle 9.6.0（wrapper）+ AGP 9.5.3 + build-tools 36.0.0。
 
-- `aapt2 link --min-sdk-version 23`
-- `d8 --min-api 23`
+```bash
+export JAVA_HOME=/path/to/jdk-17
+export ANDROID_HOME=/path/to/android-sdk
+export KS=/path/to/keystore/bp.jks KS_PASS='******' KS_ALIAS=bp
 
-应用代码里清掉了 4 处 API 24+ 才有的调用：
+./gradlew :app:assemblePhoneRelease :app:assembleTvRelease
+```
+
+产物：
+
+- `app/build/outputs/apk/phone/release/app-phone-release.apk`
+- `app/build/outputs/apk/tv/release/app-tv-release.apk`
+
+签名从环境变量读取（`KS` / `KS_PASS` / `KS_ALIAS` / `KS_KEY_PASS`），未设置时回落到 `keystore/bp.jks`。
+
+### GitHub Actions
+
+`.github/workflows/android.yml` 在 push / PR / 手动触发时构建两个包并上传 artifact，打 `v*` tag 时自动挂到 Release。
+
+需要的仓库 Secrets（不配也能出包，但会用一次性签名密钥）：
+
+| Secret | 内容 |
+| --- | --- |
+| `KS_BASE64` | `base64 -w0 keystore/bp.jks` |
+| `KS_PASS` | keystore 密码 |
+| `KS_ALIAS` | 别名，默认 `bp` |
+
+---
+
+## 二、API 23 兼容
+
+不是改个 `minSdk` 数字：Java 8+ 的库 API 通过 `coreLibraryDesugaring`（`desugar_jdk_libs 2.1.5`）落地，应用代码里 API 24+ 的调用逐处替换：
 
 | 文件 | 原写法 | 改为 |
 | --- | --- | --- |
@@ -22,95 +54,47 @@
 | `YouTubeStream.java` | `java.util.List.of()` | `Collections.emptyList()` |
 | `DanmakuTimeline.java` | `List.sort(...)` | `Collections.sort(...)` |
 | `DetailActivity.java` | `List.sort(...)` | `Collections.sort(...)` |
-| `License.java` | `java.util.Base64`（API 26） | `android.util.Base64`（含 base64url / PEM 两个小工具方法） |
+| `License.java` | `java.util.Base64`（API 26） | `android.util.Base64` |
 
-通知渠道、RenderEffect/AGSL、ImageDecoder 等原本就有 `SDK_INT` 判断或独立类隔离，未改动。
+`TvUi` 里读圆角用了 `GradientDrawable.getCornerRadius()`（API 24），在 23 上走反射兜底；通知渠道、RenderEffect/AGSL、ImageDecoder 原本就有 `SDK_INT` 判断。
 
-**已知残留风险（来自第三方 jar，不是应用代码）**：NewPipe extractor 内部仍引用
-`java.util.Base64`（API 26）。只有在走「YouTube 预告片搜索/解析」这条路径时才会碰到，
-Android 6/7 上该功能可能抛 `NoClassDefFoundError`；正常 Emby 播放不受影响。
+**残留风险（第三方 jar，不是应用代码）**：NewPipe extractor 内部仍引用 `java.util.Base64`，只有走 YouTube 预告片解析时才会碰到，Android 6/7 上该功能可能失败；Emby 播放不受影响。
 
 ---
 
-## 二、TV 适配内容
+## 三、电视界面
 
-- `AndroidManifest.xml`
-  - `LEANBACK_LAUNCHER` 入口（电视主屏可见）
-  - `android:banner="@drawable/tv_banner"`（320×180）
-  - `uses-feature`：`android.software.leanback` / `android.hardware.touchscreen` / `android.hardware.gamepad` 全部 `required="false"`
-- `res/drawable/tv_banner.png`：电视横幅
-- 新增 `TvUi.java`
-  - 识别电视/盒子：`UI_MODE_TYPE_TELEVISION`、`FEATURE_LEANBACK`、或无触摸屏设备
-  - 遍历视图树，把所有 `clickable` 控件设为可聚焦
-  - 焦点态：1.05 倍缩放 + 2dp 强调色描边（画在 `ViewOverlay`，不破坏原有 foreground/ripple）
-  - 进入页面自动把焦点放到第一个可聚焦控件
-  - 电视上保持屏幕常亮
-- `MainActivity` / `LibraryActivity` / `DetailActivity` / `PlayerActivity` 在 `setContentView` 后调用 `TvUi.install(this)`
-- 播放器原有遥控按键继续有效：方向键左右快进/快退 10 秒、上下调音量、OK 呼出控制条、媒体键播放/暂停
+不是把手机界面放大，而是重画的一套：
 
-参考过的开源实现（只借鉴交互，不复制代码）：
-Jellyfin for Android TV（Leanback 行/网格焦点）、Wholphin（Compose TV 焦点恢复）、
-Lumy Player（纯 View、无 Leanback 的 TV 兼容路线）、ChaiChaiEmbyTV / Flow（TV 端出包与扫码配置思路）。
+- **左侧 196dp 导航栏**（`TvRail`）：切换服务器 / 首页 / 观看 / 服务器 / 设置 / 搜索，选中项为强调色胶囊，遥控器上下移动，右侧内容区独立滚动。
+- **切换服务器**：导航栏顶部就是服务器按钮，按下在按钮正下方弹出下拉面板（`ServerSwitcherGeometry.boundsBelow`），行样式与手机版一致，选中即切换并收起，焦点回到按钮。面板会做焦点陷阱，方向键不会漏到下面的导航项。
+- **焦点层**（`TvUi`）：描边圆角跟随控件自身圆角（胶囊按钮就是胶囊描边，卡片就是卡片圆角），填充色为强调色时自动换成高对比描边；缩放 1.02（宽控件）/ 1.06（小控件），按下 0.97 回弹。
+- **首页**：hero 大图 + 继续观看 / 分类行（`HomePage.linkRows`），内容宽度按电视 1100dp 排版。
+- **网格**：电视 3–6 列（`LayoutConfig`），手机保持原样（最多 8 列）。
+- **返回键**：首页再按一次返回退出，2 秒内有效。
+- **密度**：`TvActivity` 固定 240dpi、字体缩放 ≥1.25，远坐也看得清。
+
+播放器沿用原有遥控按键：左右 ±10 秒、上下音量、OK 呼出控制条、媒体键播放/暂停。
 
 ---
 
-## 三、构建（Windows，本机已验证）
+## 四、4K
 
-工具链在本机 `D:\dsh\toolchain`：
+`VideoCaps` 不再相信 `MediaCodecInfo` 自报的上限（很多软解会谎报 4096×4096），改为逐档 `isSizeSupported` 探测，并在电视上按面板尺寸收敛：
 
-- JDK 17：`D:\dsh\toolchain\jdk\jdk-17.0.21.1+2`
-- SDK：`D:\dsh\toolchain\sdk`（platform-34 + build-tools 34.0.0）
-- D8：`D:\dsh\toolchain\r8.jar`（build-tools 自带的 8.2.2 在 media3 的
-  `BundleableByteArray$InProcessBinder` 上会内部崩溃，换成了 R8 9.5.34）
+- **4K 面板**：上限 4096×2160，4K 片源直接原画直连播放（不转码，不降分辨率）。
+- **1080p 面板**：上限 1920×1080，4K 片源先请求服务器转码（`PlaybackInfo` 的 `CodecProfiles`，失败再用“隐藏该编码”的第二次请求换 `TranscodingUrl`）。
+- 服务器明确不给转码时，不再硬播一个必然黑屏的地址，而是提示「该片源分辨率超出本机解码能力，服务器未提供转码；请在详情页选择其他版本」。
 
-```bash
-cd /d/dsh/bp-src/bp-player-android-main
-export PATH=/d/dsh/toolchain/jdk/jdk-17.0.21.1+2/bin:/d/dsh/toolchain/bin:$PATH
-export ANDROID_HOME="D:/dsh/toolchain/sdk"
-export D8_JAR="D:/dsh/toolchain/r8.jar"
-export KS="D:/dsh/bp-src/bp-player-android-main/keystore/bp.jks"
-export KS_PASS='bptv2026' KS_ALIAS=bp
-export VNAME="2.71.13-tv" VCODE=357
-sh build.sh
-```
-
-Lite（去掉 libmpv / FFmpeg，产物约 15MB，可装 32 位老盒子）：
-
-```bash
-mv lib /tmp/lib-backup && OUT=out-lite VNAME=2.71.13-tv-lite VCODE=358 sh build.sh; mv /tmp/lib-backup lib
-```
-
-`build.sh` 另外加了三处 Windows 兼容修正：
-
-- `wpath()`（`cygpath -w`）把传给 aapt2 / javac / d8 / apksigner 的路径转成 Windows 路径
-- `javac` 的 `@sources.txt` 改为写入 Windows 路径（MSYS 不转换 `@` 参数）
-- Windows 下 classpath 分隔符用 `;`
-- 支持 `D:/...` 形式的绝对 keystore 路径
-- 提供 `zip` 兼容脚本（本机无 `zip` 命令，用 Python zipfile 实现）
-
----
-
-## 四、产物
-
-| 文件 | 适用设备 | 说明 |
-| --- | --- | --- |
-| `dist/BP-PLAYER-2.71.13-tv-arm64.apk` | 64 位 ARM 电视/盒子，Android 6.0+ | 含 libmpv/FFmpeg，32MB |
-| `dist/BP-PLAYER-2.71.13-tv-lite.apk` | 任意 ABI（含 32 位老盒子），Android 6.0+ | 无原生库，仅 ExoPlayer，15MB |
-
-两者同包名 `com.YellowGoose.BaiPiao`，签名一致，可互相覆盖升级。
-
-安装：
-
-```bash
-adb install -r dist/BP-PLAYER-2.71.13-tv-lite.apk
-```
-
-或 U 盘拷贝到电视，用文件管理器安装。
+实测（1920×1080 模拟器 + OkEmby 服务器）：1080p 片源正常直连播放；4K HEVC 片源被识别为超限，服务器不提供转码（该账号无 remux 权限，且服务端忽略设备 profile），提示语正确弹出。把模拟器改成 3840×2160 后，同一片源判定为不超限、走原画直连。
 
 ---
 
 ## 五、还没做的
 
-- 10-foot 大字体重排（当前只是放大焦点 + 描边，字号仍按手机 dp）
-- 电视端扫码配置服务器（手机版已有剪贴板识别，可后续接二维码）
-- 真机验收：本机没有电视/盒子，也未跑模拟器，焦点顺序需要实机微调
+- 搜索页软键盘/九宫格输入优化（现在能用遥控器方向键选字，但不是 TV 专用输入法）
+- 播放器 OSD 大屏化（进度条、按钮仍按手机尺寸）
+- 详情页排版（版本/音轨选择行、演职员表仍偏手机）
+- 设置页开关、Vault 页的电视版排版
+- 剧集“下一集”卡片、播放结束后的推荐
+- 真机验收：手头只有模拟器，焦点顺序与 4K 解码需要在真实电视/盒子上过一遍

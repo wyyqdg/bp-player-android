@@ -298,13 +298,65 @@ public final class EmbyApi {
     }
 
     public static JSONObject playbackInfo(Server s, String itemId, String mediaSourceId, long startTicks) {
+        return playbackInfo(s, itemId, mediaSourceId, startTicks, null);
+    }
+
+    /**
+     * Same request, but with one video codec withheld from DirectPlayProfiles.
+     *
+     * Servers that ignore CodecProfiles resolution conditions still honour direct-play
+     * capability: dropping "hevc" makes the server answer with a TranscodingUrl instead of the
+     * original file, which is the only way to get a downscaled stream out of such a build.
+     */
+    public static JSONObject playbackInfo(Server s, String itemId, String mediaSourceId,
+                                          long startTicks, String excludeCodec) {
         String query = "UserId=" + enc(s.userId);
         if (mediaSourceId != null && !mediaSourceId.isEmpty()) query += "&MediaSourceId=" + enc(mediaSourceId);
-        return raw(s, "POST", "Items/" + enc(itemId) + "/PlaybackInfo", query,
-                buildPlaybackBody(s.userId, mediaSourceId, startTicks), 30);
+        String body = buildPlaybackBody(s.userId, mediaSourceId, startTicks, excludeCodec);
+        return raw(s, "POST", "Items/" + enc(itemId) + "/PlaybackInfo", query, body, 30);
     }
 
     static String buildPlaybackBody(String userId, String mediaSourceId, long startTicks) {
+        return buildPlaybackBody(userId, mediaSourceId, startTicks, null);
+    }
+
+    /** Servers whose session capabilities this process already refreshed. */
+    private static final java.util.HashSet<String> capsReported = new java.util.HashSet<>();
+
+    /**
+     * Register this client's real decode limits against its session.
+     *
+     * Emby can decide direct play from the capabilities stored for the device instead of the
+     * DeviceProfile in the PlaybackInfo body; without this call a 1080p television was told it
+     * could play 4K HEVC and received a file its decoder rejects frame by frame. Only the
+     * television build calls this, so the phone keeps the upstream request flow.
+     */
+    public static void reportCapabilities(Server s) {
+        if (s == null) return;
+        String key = s.url + "|" + s.token;
+        synchronized (capsReported) {
+            if (capsReported.contains(key)) return;
+            capsReported.add(key);
+        }
+        try {
+            JSONObject profile = new JSONObject(buildPlaybackBody(s.userId, "", 0))
+                    .optJSONObject("DeviceProfile");
+            JSONObject body = new JSONObject();
+            body.put("PlayableMediaTypes", new JSONArray().put("Video"));
+            body.put("SupportsMediaControl", true);
+            body.put("SupportsPersistentIdentifier", true);
+            JSONArray commands = new JSONArray();
+            for (String c : new String[]{"VolumeUp", "VolumeDown", "Mute", "ToggleMute", "Play", "Pause"}) {
+                commands.put(c);
+            }
+            body.put("SupportedCommands", commands);
+            if (profile != null) body.put("DeviceProfile", profile);
+            raw(s, "POST", "Sessions/Capabilities/Full", "", body.toString(), 15);
+        } catch (Exception ignored) {}
+    }
+
+    static String buildPlaybackBody(String userId, String mediaSourceId, long startTicks,
+                                    String excludeCodec) {
         try {
             JSONObject deviceProfile = new JSONObject();
             JSONArray directPlay = new JSONArray();
@@ -316,7 +368,10 @@ public final class EmbyApi {
             };
             // Join with a literal: JSONArray.join(String) only exists from API 26, and this
             // app supports API 24, where it would throw NoSuchMethodError at playback time.
-            final String vcodecList = "h264,hevc,vp8,vp9,av1,mpeg4,mpeg2video,vc1";
+            // Only advertise what this device can actually decode. A hard-coded list that
+            // includes hevc makes Emby hand over 4K HEVC files that the decoder cannot open,
+            // which shows as a black frame while the clock runs.
+            final String vcodecList = filterCodec(VideoCaps.directPlayCodecs(), excludeCodec);
             final String acodecList = AudioCaps.directPlayCodecs();
             for (String[] c : containers) {
                 JSONObject cp = new JSONObject();
@@ -328,6 +383,26 @@ public final class EmbyApi {
             }
             deviceProfile.put("MaxStreamingBitrate", 120000000);
             deviceProfile.put("DirectPlayProfiles", directPlay);
+            // The real ceiling: Emby only applies resolution limits that arrive as
+            // CodecProfiles conditions. Plain MaxWidth/MaxHeight on the profile are ignored,
+            // which is why a 4K HEVC file still came back as a direct-play URL and the
+            // decoder rejected every frame. One profile per advertised codec keeps the
+            // limit accurate on devices whose 4K support differs between h264 and hevc.
+            JSONArray codecProfiles = new JSONArray();
+            for (String codec : vcodecList.split(",")) {
+                codec = codec.trim();
+                if (codec.isEmpty()) continue;
+                int[] cap = VideoCaps.maxFrameFor(codec);
+                JSONObject cp = new JSONObject();
+                cp.put("Type", "Video");
+                cp.put("Codec", codec);
+                JSONArray conds = new JSONArray();
+                conds.put(frameCondition("Width", cap[0]));
+                conds.put(frameCondition("Height", cap[1]));
+                cp.put("Conditions", conds);
+                codecProfiles.put(cp);
+            }
+            deviceProfile.put("CodecProfiles", codecProfiles);
             JSONArray transcode = new JSONArray();
             // HLS first: the progressive mkv remux answers every request with 200 and no
             // Accept-Ranges, so seeking inside it silently fails. HLS segments seek properly.
@@ -358,6 +433,33 @@ public final class EmbyApi {
         } catch (Exception e) {
             return "{}";
         }
+    }
+
+    /** Drop one codec (and its duplicates) from a comma list, keeping the rest in order. */
+    static String filterCodec(String list, String drop) {
+        if (list == null) return "";
+        if (drop == null || drop.trim().isEmpty()) return list;
+        String d = drop.trim().toLowerCase(java.util.Locale.US);
+        StringBuilder sb = new StringBuilder();
+        for (String part : list.split(",")) {
+            String p = part.trim();
+            if (p.isEmpty() || p.toLowerCase(java.util.Locale.US).equals(d)) continue;
+            if (sb.length() > 0) sb.append(',');
+            sb.append(p);
+        }
+        return sb.toString();
+    }
+
+    /** One Emby CodecProfile condition: keep direct play at or below this pixel size. */
+    private static JSONObject frameCondition(String property, int value) {
+        JSONObject c = new JSONObject();
+        try {
+            c.put("Condition", "LessThanEqual");
+            c.put("Property", property);
+            c.put("Value", String.valueOf(value));
+            c.put("IsRequired", false);
+        } catch (Exception ignored) {}
+        return c;
     }
 
     /** Direct-play url for a media source, falling back to the generic stream endpoint. */
@@ -411,6 +513,30 @@ public final class EmbyApi {
             query.append("tag=").append(enc(tag));
         }
         return url(s, path.toString(), query.toString());
+    }
+
+    /**
+     * Ask the server for a real transcode at or below this frame size.
+     *
+     * Some Emby builds ignore CodecProfiles resolution conditions and still answer a 4K HEVC
+     * file with a direct-play URL, which a 1080p decoder then rejects frame by frame (black
+     * picture, clock running). When the client already knows the source is too large, this
+     * HLS endpoint is the reliable way to get a downscaled stream instead.
+     */
+    public static String transcodeUrl(Server s, String itemId, String mediaSourceId,
+                                      String playSessionId, int maxWidth, int maxHeight) {
+        StringBuilder q = new StringBuilder();
+        if (mediaSourceId != null && !mediaSourceId.isEmpty()) q.append("MediaSourceId=").append(enc(mediaSourceId)).append('&');
+        if (playSessionId != null && !playSessionId.isEmpty()) q.append("PlaySessionId=").append(enc(playSessionId)).append('&');
+        q.append("VideoCodec=h264&AudioCodec=").append(enc(AudioCaps.transcodeTarget()))
+                .append("&MaxWidth=").append(maxWidth)
+                .append("&MaxHeight=").append(maxHeight)
+                .append("&VideoBitrate=8000000&AudioBitrate=192000&MaxAudioChannels=6")
+                .append("&RequireAvc=false&Static=false");
+        // Progressive transcode, not HLS: the segment playlist's child requests are opened by
+        // the demuxer without the api_key that the master URL carries, so every .ts came back
+        // 403 and the screen stayed black. One authenticated stream URL has no children.
+        return url(s, "Videos/" + enc(itemId) + "/stream.mkv", q.toString());
     }
 
     public static String enc(String s) {

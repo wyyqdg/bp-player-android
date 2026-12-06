@@ -583,7 +583,10 @@ public class HeroPager extends FrameLayout {
             cards.add(card);
             final int page=i;
             FrameLayout hit=new FrameLayout(getContext());
-            hit.setContentDescription("第 "+(i+1)+" 个推荐");hit.setFocusable(true);
+            hit.setContentDescription("第 "+(i+1)+" 个推荐");
+            // On TV the carousel dots must not compete with the content rows for focus:
+            // D-pad right from the rail has to land in the library cards, not in a page dot.
+            hit.setFocusable(!TvUi.isTv(getContext()));
             View dot=new View(getContext());
             FrameLayout.LayoutParams dp=new FrameLayout.LayoutParams(Ui.dp(getContext(),6),Ui.dp(getContext(),6),Gravity.CENTER);
             hit.addView(dot,dp);dotBar.addView(hit,new LinearLayout.LayoutParams(Ui.dp(getContext(),24),Ui.dp(getContext(),24)));

@@ -5,16 +5,17 @@ import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
 import android.view.View;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
 /**
  * Left navigation rail for the television build.
  *
- * Four large DPAD-reachable entries plus a server switcher and a search entry. It is
- * deliberately flat: a solid background and a drawn selection marker instead of the
- * phone shell's wallpaper plus blur, so a cheap box keeps 60fps while scrolling.
- * Phones never instantiate this class.
+ * It deliberately mirrors the phone's bottom bar: every entry carries the same Lucide glyph
+ * and the same label, so the rail reads as navigation at a glance instead of a column of bare
+ * words. Selection is a filled accent pill, focus is an accent outline, and both the glyph and
+ * the label tint with the theme so a pale day theme and a dark night theme both look right.
  */
 final class TvRail extends LinearLayout {
 
@@ -26,119 +27,169 @@ final class TvRail extends LinearLayout {
 
     static final String[] IDS = { "home", "fav", "servers", "settings" };
     static final String[] NAMES = { "首页", "观看", "服务器", "设置" };
+    private static final int[] GLYPHS = { LucideNavGlyph.HOME, LucideNavGlyph.WATCH,
+            LucideNavGlyph.SERVERS, LucideNavGlyph.SETTINGS };
 
-    private static final int TEXT_IDLE = 0xFFB9BEC4;
-    private static final int TEXT_ACTIVE = 0xFFFFFFFF;
-
-    private final TextView[] items = new TextView[IDS.length];
-    private final TextView server;
-    private final TextView search;
-    private final Host host;
+    private final LinearLayout[] items = new LinearLayout[IDS.length];
+    private final LinearLayout server;
+    private final LinearLayout search;
     private String current = "home";
 
-    TvRail(Context c, Host host) {
+    TvRail(Context c, final Host host) {
         super(c);
-        this.host = host;
         setOrientation(VERTICAL);
         setGravity(Gravity.CENTER_VERTICAL);
-        setBackgroundColor(0xF20E1216);
-        int pad = Ui.dp(c, 18);
+        setBackgroundColor(Ui.BG);
+        int pad = Ui.dp(c, 14);
         setPadding(pad, pad, pad, pad);
 
-        server = entry(c, "切换服务器", 0.86f);
-        server.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { TvRail.this.host.onTvServerSwitcher(); }
+        server = entry(c, LucideNavGlyph.SERVERS, "切换服务器", new View.OnClickListener() {
+            @Override public void onClick(View v) { host.onTvServerSwitcher(); }
         });
-        addView(server, lp(c, 54));
-
-        addView(spacer(c, 22));
-
-        for (int i = 0; i < IDS.length; i++) {
-            final int index = i;
-            final TextView tv = entry(c, NAMES[i], 1f);
-            tv.setOnClickListener(new View.OnClickListener() {
-                @Override public void onClick(View v) { TvRail.this.host.onTvTab(IDS[index]); }
-            });
-            items[i] = tv;
-            addView(tv, lp(c, 66));
-        }
+        addView(server, lp(c));
 
         addView(spacer(c, 18));
 
-        search = entry(c, "搜索", 0.92f);
-        search.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { TvRail.this.host.onTvSearch(); }
+        for (int i = 0; i < IDS.length; i++) {
+            final int index = i;
+            items[i] = entry(c, GLYPHS[i], NAMES[i], new View.OnClickListener() {
+                @Override public void onClick(View v) { host.onTvTab(IDS[index]); }
+            });
+            addView(items[i], lp(c));
+        }
+
+        addView(spacer(c, 14));
+
+        search = entry(c, LucideNavGlyph.SEARCH, "搜索", new View.OnClickListener() {
+            @Override public void onClick(View v) { host.onTvSearch(); }
         });
-        addView(search, lp(c, 58));
+        addView(search, lp(c));
 
         paintAll();
+
+        // Land on the selected tab, not on the server switcher: the viewer should see the
+        // active destination under the D-pad when the app opens.
+        post(new Runnable() {
+            @Override public void run() {
+                for (int i = 0; i < items.length; i++) {
+                    if (IDS[i].equals(current)) { items[i].requestFocus(); return; }
+                }
+                if (items.length > 0) items[0].requestFocus();
+            }
+        });
     }
 
-    /** Highlight the entry that matches the active tab. */
     void select(String tab) {
         if (tab == null) return;
         current = tab;
         paintAll();
     }
 
-    /** First focusable entry, for the initial focus request on cold start. */
+    /** Put the D-pad back on the active tab (after closing search or a dialog). */
+    void focusSelected() {
+        for (int i = 0; i < items.length; i++) {
+            if (IDS[i].equals(current)) { items[i].requestFocus(); return; }
+        }
+    }
+
     View firstFocusable() {
         return items.length > 0 ? items[0] : server;
     }
 
-    private void paintAll() {
-        for (int i = 0; i < items.length; i++) {
-            paint(items[i], items[i].isFocused(), IDS[i].equals(current));
-        }
-        paint(server, server.isFocused(), false);
-        paint(search, search.isFocused(), false);
+    /** The "切换服务器" entry, used as the anchor for the drop-down panel. */
+    View serverEntry() {
+        return server;
     }
 
-    private void paint(TextView v, boolean focused, boolean selected) {
-        if (v == null) return;
+    void focusServerEntry() {
+        server.requestFocus();
+    }
+
+    private void paintAll() {
+        paintRow(server, server.isFocused(), false);
+        for (int i = 0; i < items.length; i++) paintRow(items[i], items[i].isFocused(), IDS[i].equals(current));
+        paintRow(search, search.isFocused(), false);
+    }
+
+    private void paintRow(LinearLayout row, boolean focused, boolean selected) {
+        if (row == null) return;
         Context c = getContext();
         GradientDrawable g = new GradientDrawable();
         g.setShape(GradientDrawable.RECTANGLE);
-        g.setCornerRadius(Ui.dp(c, 10));
+        g.setCornerRadius(Ui.dp(c, 26));
         if (selected) {
-            g.setColor(0x38E8B04B);
+            g.setColor(Ui.ACCENT);
             g.setStroke(Math.max(2, Ui.dp(c, 2)), Ui.ACCENT);
-            v.setTextColor(TEXT_ACTIVE);
         } else if (focused) {
-            g.setColor(0x26FFFFFF);
+            g.setColor(Ui.CARD);
             g.setStroke(Math.max(2, Ui.dp(c, 2)), Ui.ACCENT);
-            v.setTextColor(TEXT_ACTIVE);
         } else {
             g.setColor(Color.TRANSPARENT);
-            v.setTextColor(v == server || v == search ? 0xFF8E959C : TEXT_IDLE);
         }
-        v.setBackground(g);
+        row.setBackground(g);
+        Object[] kids = (Object[]) row.getTag();
+        if (kids == null) return;
+        ImageView icon = (ImageView) kids[0];
+        TextView label = (TextView) kids[1];
+        int tone = selected ? 0xFF1A1200 : (focused ? Ui.TEXT : Ui.TEXT_DIM);
+        icon.setColorFilter(tone);
+        label.setTextColor(tone);
+        icon.setAlpha(selected ? 1f : (focused ? 1f : 0.82f));
     }
 
-    private TextView entry(Context c, String text, float scale) {
-        final TextView tv = new TextView(c);
-        tv.setText(text);
-        tv.setTextSize(16f * scale);
-        tv.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
-        tv.setPadding(Ui.dp(c, 16), 0, Ui.dp(c, 12), 0);
-        tv.setFocusable(true);
-        tv.setClickable(true);
-        tv.setTextColor(TEXT_IDLE);
-        tv.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+    private LinearLayout entry(Context c, int glyph, String text, View.OnClickListener click) {
+        final LinearLayout row = new LinearLayout(c);
+        row.setOrientation(HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(Ui.dp(c, 14), 0, Ui.dp(c, 14), 0);
+        row.setFocusable(true);
+        row.setClickable(true);
+        // The rail is the one place a remote actually presses, so it gets the same squeeze
+        // the phone's buttons show on touch: down to 0.97 and back to the focused size.
+        row.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(final View v) {
+                v.animate().scaleX(0.97f).scaleY(0.97f).setDuration(70)
+                        .withEndAction(new Runnable() {
+                            @Override public void run() {
+                                float s = v.isFocused() ? 1.02f : 1f;
+                                v.animate().scaleX(s).scaleY(s).setDuration(110).start();
+                            }
+                        }).start();
+                click.onClick(v);
+            }
+        });
+
+        ImageView icon = new ImageView(c);
+        icon.setImageDrawable(new LucideNavGlyph(glyph, 1.8f));
+        icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(Ui.dp(c, 22), Ui.dp(c, 22));
+        ilp.rightMargin = Ui.dp(c, 14);
+        row.addView(icon, ilp);
+
+        TextView label = new TextView(c);
+        label.setText(text);
+        label.setTextSize(15f);
+        label.setMaxLines(1);
+        label.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        row.addView(label, new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        row.setTag(new Object[] { icon, label });
+        row.setOnFocusChangeListener(new View.OnFocusChangeListener() {
             @Override public void onFocusChange(View v, boolean hasFocus) {
                 int slot = -1;
                 for (int i = 0; i < items.length; i++) if (items[i] == v) { slot = i; break; }
-                paint((TextView) v, hasFocus, slot >= 0 && IDS[slot].equals(current));
-                v.animate().scaleX(hasFocus ? 1.03f : 1f).scaleY(hasFocus ? 1.03f : 1f)
+                paintRow((LinearLayout) v, hasFocus, slot >= 0 && IDS[slot].equals(current));
+                v.animate().scaleX(hasFocus ? 1.02f : 1f).scaleY(hasFocus ? 1.02f : 1f)
                         .setDuration(110).start();
             }
         });
-        return tv;
+        return row;
     }
 
-    private LinearLayout.LayoutParams lp(Context c, int heightDp) {
+    private LinearLayout.LayoutParams lp(Context c) {
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, Ui.dp(c, heightDp));
+                LinearLayout.LayoutParams.MATCH_PARENT, Ui.dp(c, 56));
         p.bottomMargin = Ui.dp(c, 6);
         return p;
     }
@@ -147,9 +198,8 @@ final class TvRail extends LinearLayout {
         View v = new View(c);
         v.setFocusable(false);
         v.setClickable(false);
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, Ui.dp(c, heightDp));
-        v.setLayoutParams(p);
+        v.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, Ui.dp(c, heightDp)));
         return v;
     }
 }

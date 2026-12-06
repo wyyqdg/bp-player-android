@@ -40,7 +40,7 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
 /** An original cinema dossier: full-bleed art, editorial type and quiet source cards. */
-public class DetailActivity extends Activity {
+public class DetailActivity extends TvActivity {
 
     /** Detail-page hero trailer; null when the setting is off. */
     private TrailerPlayer heroTrailer;
@@ -204,8 +204,16 @@ public class DetailActivity extends Activity {
     private boolean active(int token){return !dead&&!isFinishing()&&!isDestroyed()&&token==loadToken;}
     private void applyInsets() {
         getWindow().setStatusBarColor(Color.TRANSPARENT);getWindow().setNavigationBarColor(Color.TRANSPARENT);
-        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                |View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN|View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION | Ui.systemBarIconFlags(this));
+        int sysFlags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                |View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN|View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION | Ui.systemBarIconFlags(this);
+        if (TvUi.isTv(this)) {
+            // The detail page is a full-screen ten-foot page; a status bar on top of the hero
+            // artwork reads as a phone leak and steals vertical space from the poster.
+            sysFlags |= View.SYSTEM_UI_FLAG_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
+        }
+        getWindow().getDecorView().setSystemUiVisibility(sysFlags);
         stage.setOnApplyWindowInsetsListener((v,insets)-> {
             safeTop=android.os.Build.VERSION.SDK_INT>=30?insets.getInsets(android.view.WindowInsets.Type.systemBars()).top:insets.getSystemWindowInsetTop();
             safeBottom=android.os.Build.VERSION.SDK_INT>=30?insets.getInsets(android.view.WindowInsets.Type.systemBars()).bottom:insets.getSystemWindowInsetBottom();
@@ -299,6 +307,14 @@ public class DetailActivity extends Activity {
         // glass is therefore applied last, once the theme pass is done.
         for(Map.Entry<View,Float> entry:glassTargets.entrySet())frosted(entry.getKey(),entry.getValue());
         GlassButton.refresh(stage);
+        // render() rebuilds the whole page after the metadata arrives, which happens after
+        // TvUi's first decorate pass. Decorate again so the new play / episode controls are
+        // D-pad reachable, then put the remote on the play button.
+        if (TvUi.isTv(this)) {
+            TvUi.decorate(stage);
+            if (playButton != null && playButton.isShown()) playButton.requestFocus();
+            else TvUi.focusFirst(stage);
+        }
     }
     /** Setting: play the same trailer the carousel uses, on the detail hero. */
     static boolean detailTrailers(android.content.Context c) {

@@ -1,6 +1,6 @@
 package com.yamada.embypocket;
 import android.app.*;import android.os.*;import android.content.*;import android.net.Uri;import android.view.*;import android.widget.*;import android.text.*;import java.util.*;import java.io.*;
-public final class ServerIconsActivity extends Activity{
+public final class ServerIconsActivity extends TvActivity{
  private String category="local";private String server;private LinearLayout content;private TextView status;private boolean busy;private final java.util.concurrent.ExecutorService worker=java.util.concurrent.Executors.newSingleThreadExecutor();private final Handler main=new Handler(Looper.getMainLooper());
  protected void onCreate(Bundle b){super.onCreate(b);Theme.load(this);server=b==null?getIntent().getStringExtra("server_id"):b.getString("server_id");category=b!=null?b.getString("icon_category","local"):getPreferences(0).getString("group","local");if(server==null||PocketApp.store().server(server)==null){finish();return;}
   Server live=PocketApp.store().server(server);

@@ -41,6 +41,26 @@ final class HomeLibraryCard extends LinearLayout {
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT,LayoutParams.WRAP_CONTENT);
         lp.topMargin=Ui.gap(context,9);addView(name,lp);
         setClickable(true);setFocusable(true);setContentDescription(title+"，打开媒体库");
+        // Television: the card is the focus target for the remote, so it needs a visible focus
+        // state of its own; the shared ring overlay alone is not reliable on this container.
+        setOnFocusChangeListener((v, hasFocus) -> {
+            if (!TvUi.isTv(getContext())) return;
+            if (hasFocus) {
+                android.graphics.drawable.GradientDrawable g =
+                        new android.graphics.drawable.GradientDrawable();
+                g.setShape(android.graphics.drawable.GradientDrawable.RECTANGLE);
+                g.setCornerRadius(Ui.dp(getContext(), Theme.get().style.cardRadius));
+                g.setColor(0x00000000);
+                g.setStroke(Math.max(3, Ui.dp(getContext(), 3)), Ui.ACCENT);
+                picture.setForeground(g);
+                v.animate().scaleX(1.05f).scaleY(1.05f).setDuration(120).start();
+            } else {
+                picture.setForeground(new RippleDrawable(ColorStateList.valueOf(
+                        Ui.alpha(Theme.get().accent, .16f)), null,
+                        Ui.round(0xFFFFFFFF, Ui.dp(getContext(), Theme.get().style.cardRadius))));
+                v.animate().scaleX(1f).scaleY(1f).setDuration(120).start();
+            }
+        });
         applyStyle();
     }
     void applyStyle() {

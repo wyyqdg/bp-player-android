@@ -561,7 +561,7 @@ final class HomePage extends ScrollView {
         }
         if(style.showLibraries&&!libraryItems.isEmpty()) {
             sections.addView(sectionTitle("媒体库"));
-            if(prefsLibraryDeck(c)&&style.animations&&"stack".equals(style.libraryMotion)) {
+            if(prefsLibraryDeck(c)&&style.animations&&"stack".equals(style.libraryMotion)&&!TvUi.isTv(c)) {
                 // 立体堆叠：卡片一叠，最近的一张在前，左右错位 + 抬起，拖动换张、松手回弹。
                 final LibraryDeck deck=new LibraryDeck(c);
                 libraryDeck=deck;
@@ -658,7 +658,58 @@ final class HomePage extends ScrollView {
         View tail=new View(c);sections.addView(tail,new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,gap(22)));
         UiStyle.applyTree(sections,"home");
+        // Sections are rebuilt after metadata arrives, so TvUi's first pass ran before these
+        // cards existed. Decorate again to make every poster reachable by the remote.
+        if (TvUi.isTv(c)) { TvUi.decorate(sections); linkRows(); }
         ui.removeCallbacks(preloadOnce);preloadPending=false;requestPreload(0);
+    }
+
+    /**
+     * Chain the horizontal rows vertically for the remote. Each row is a HorizontalScrollView;
+     * without an explicit nextFocusDown the focus search inside a row can stop at the row end
+     * and the viewer never reaches the row below.
+     */
+    private void linkRows() {
+        java.util.List<java.util.List<View>> rows = new java.util.ArrayList<>();
+        collectRows(sections, rows);
+        for (int i = 0; i < rows.size(); i++) {
+            java.util.List<View> cards = rows.get(i);
+            for (View card : cards) {
+                if (card.getId() == View.NO_ID) card.setId(View.generateViewId());
+                if (i > 0) card.setNextFocusUpId(rows.get(i - 1).get(0).getId());
+                if (i < rows.size() - 1) card.setNextFocusDownId(rows.get(i + 1).get(0).getId());
+            }
+        }
+    }
+
+    /** Walk the section tree and collect every horizontal row's focusable cards, in order. */
+    private void collectRows(View v, java.util.List<java.util.List<View>> rows) {
+        if (v == null || v.getVisibility() != View.VISIBLE) return;
+        if (v instanceof android.widget.HorizontalScrollView || v instanceof ResumeRail) {
+            // The scroller itself is focusable by default and would swallow the row's head slot;
+            // the cards inside are the real D-pad targets.
+            v.setFocusable(false);
+            v.setFocusableInTouchMode(false);
+            java.util.List<View> cards = new java.util.ArrayList<>();
+            collectFocusable(v, cards);
+            if (!cards.isEmpty()) rows.add(cards);
+            return;
+        }
+        if (v instanceof android.view.ViewGroup) {
+            android.view.ViewGroup g = (android.view.ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) collectRows(g.getChildAt(i), rows);
+        }
+    }
+
+    /** All focusable cards inside one row, in source order. */
+    private void collectFocusable(View v, java.util.List<View> out) {
+        if (v == null || v.getVisibility() != View.VISIBLE) return;
+        if (v instanceof android.view.ViewGroup) {
+            android.view.ViewGroup g = (android.view.ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) collectFocusable(g.getChildAt(i), out);
+        } else if (v.isFocusable()) {
+            out.add(v);
+        }
     }
 
     /** 媒体库：立体堆叠货架（2.36.x 那版）还是平铺卡片。 */
@@ -685,7 +736,7 @@ final class HomePage extends ScrollView {
         Context c=host.ctx();
         int screen=c.getResources().getDisplayMetrics().widthPixels;
         int cardWidth=Math.max(Ui.dp(c,160),Math.min(Ui.dp(c,220),Math.round((screen-pagePad()*2)*.56f)));
-        if (prefsResumeDepth(c) && Theme.get().style.animations) {
+        if (prefsResumeDepth(c) && Theme.get().style.animations && !TvUi.isTv(c)) {
             // 立体货架：中间一张正面全尺寸，左右按距离绕 Y 轴侧立，松手吸附到最近一张。
             ResumeRail rail=new ResumeRail(c);
             List<View> cards=new ArrayList<>();
@@ -1036,6 +1087,25 @@ final class HomePage extends ScrollView {
         }
 
         poster.setOnClickListener(v -> host.openItem(s.id, id, title));
+        // Poster focus frame. It clips to the rounded outline, so the shared ring is clipped
+        // away; paint the frame as the background instead, and TvUi leaves this listener alone.
+        poster.setOnFocusChangeListener((v, has) -> {
+            if (!TvUi.isTv(c)) return;
+            if (has) {
+                android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
+                g.setShape(android.graphics.drawable.GradientDrawable.RECTANGLE);
+                g.setCornerRadius(Ui.dp(c, style.cardRadius));
+                g.setColor(0x00000000);
+                g.setStroke(Math.max(3, Ui.dp(c, 3)), Ui.ACCENT);
+                // Foreground draws above the artwork; a background would sit behind the poster
+                // image and stay invisible.
+                poster.setForeground(g);
+                v.animate().scaleX(1.06f).scaleY(1.06f).setDuration(120).start();
+            } else {
+                poster.setForeground(null);
+                v.animate().scaleX(1f).scaleY(1f).setDuration(120).start();
+            }
+        });
         col.addView(poster);
 
         TextView name = new TextView(c);
@@ -1180,6 +1250,7 @@ final class HomePage extends ScrollView {
             });
         }
         UiStyle.applyTree(content,"home");
+        if (TvUi.isTv(host.ctx())) { TvUi.decorate(content); linkRows(); }
     }
     private void loadVisibleLibraries() {
         if(!active||renderedServer==null||!Theme.get().style.showLibraryRows)return;

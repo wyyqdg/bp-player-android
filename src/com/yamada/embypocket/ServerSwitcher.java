@@ -42,6 +42,7 @@ final class ServerSwitcher extends FrameLayout {
     private String selected="";
     private boolean expanded;
     private int safeTop,safeBottom;
+    private View anchor;
     private ValueAnimator animation;
     ServerSwitcher(Context context,View scene,Host host){
         super(context);this.host=host;setClipChildren(false);setClipToPadding(false);
@@ -68,6 +69,23 @@ final class ServerSwitcher extends FrameLayout {
     }
     private int dp(float value){return Ui.dp(getContext(),value);}
     void setInsets(int top,int bottom){safeTop=Math.max(0,top);safeBottom=Math.max(0,bottom);relayout(false);}
+    /**
+     * Hang the panel under this view. Television uses it for the rail's server entry, so the
+     * list opens right below the button that was pressed. Phone leaves it unset and keeps the
+     * corner-anchored geometry it has always had.
+     */
+    void anchorTo(View view){anchor=view;relayout(false);}
+    /** D-pad: land on the server that is currently active. */
+    void focusSelectedRow(){
+        for(int i=0;i<rows.getChildCount();i++){
+            View row=rows.getChildAt(i);
+            if(Boolean.TRUE.equals(row.getTag())&&row.isFocusable()){row.requestFocus();return;}
+        }
+        for(int i=0;i<rows.getChildCount();i++){
+            View row=rows.getChildAt(i);
+            if(row.isFocusable()){row.requestFocus();return;}
+        }
+    }
     boolean isExpanded(){return expanded;}
     void toggle(){if(expanded)collapse(true);else expand();}
     void refresh(){
@@ -127,17 +145,47 @@ final class ServerSwitcher extends FrameLayout {
             TextView name=new TextView(getContext());name.setText(ServerLabels.displayName(s));name.setSingleLine(true);name.setEllipsize(TextUtils.TruncateAt.END);name.setTextSize(13);name.setIncludeFontPadding(false);
             name.setTextColor(on?Ui.ACCENT:Ui.TEXT);name.setTypeface(UiStyle.typeface(getContext(),on));row.addView(name,new LinearLayout.LayoutParams(0,-2,1));
             if(on){ImageView check=new ImageView(getContext());check.setImageDrawable(new DetailIcons(DetailIcons.CHECK,Ui.ACCENT));row.addView(check,new LinearLayout.LayoutParams(dp(18),dp(18)));selectedRow=row;}
-            row.setContentDescription(ServerLabels.displayName(s)+(on?"，当前服务器":"")+(host.failed(id)?"，登录失败":""));row.setOnClickListener(v->{collapse(false);if(!id.equals(selected))host.selectServer(id);refresh();});
+            row.setContentDescription(ServerLabels.displayName(s)+(on?"，当前服务器":"")+(host.failed(id)?"，登录失败":""));row.setFocusable(true);row.setOnClickListener(v->{collapse(false);if(!id.equals(selected))host.selectServer(id);refresh();});
+            if(TvUi.isTv(getContext())){
+                row.setOnKeyListener(new View.OnKeyListener(){
+                    @Override public boolean onKey(View v,int keyCode,android.view.KeyEvent e){
+                        if(keyCode!=android.view.KeyEvent.KEYCODE_DPAD_CENTER&&keyCode!=android.view.KeyEvent.KEYCODE_ENTER)return false;
+                        float s=e.getAction()==android.view.KeyEvent.ACTION_DOWN?0.97f:1f;
+                        v.animate().scaleX(s).scaleY(s).setDuration(90).start();
+                        return false;
+                    }
+                });
+            }
             rows.addView(row,new LinearLayout.LayoutParams(-1,dp(48)));
         }
         if(servers.isEmpty()){
             TextView empty=new TextView(getContext());empty.setText("还没有添加服务器");empty.setTextSize(12);empty.setTextColor(Ui.TEXT_DIM);empty.setPadding(dp(12),dp(14),dp(12),dp(14));rows.addView(empty);
         }
+        if(TvUi.isTv(getContext())){
+            // Trap the D-pad inside the panel. Without this a DOWN on the last row searches
+            // the whole window and lands on a rail entry behind the panel, so a press meant
+            // for a server switches the page instead.
+            int n=rows.getChildCount();View prev=null;
+            for(int i=0;i<n;i++){
+                View r=rows.getChildAt(i);
+                if(r.getId()==View.NO_ID)r.setId(View.generateViewId());
+                r.setNextFocusLeftId(r.getId());r.setNextFocusRightId(r.getId());
+                r.setNextFocusUpId(prev==null?r.getId():prev.getId());
+                if(prev!=null)prev.setNextFocusDownId(r.getId());
+                prev=r;
+            }
+            if(prev!=null)prev.setNextFocusDownId(prev.getId());
+        }
+        if(TvUi.isTv(getContext()))TvUi.decorate(rows);
         if(selectedRow!=null){final View on=selectedRow;material.post(()->{if(isAttachedToWindow()&&expanded&&on.getParent()==rows)material.select(on,false);});}
     }
     private void expand(){
         refresh();expanded=true;setClickable(true);menu.setVisibility(VISIBLE);menu.setAlpha(0f);
+        material.setVisibility(VISIBLE);
         updateHeaderDescription();host.expansionChanged(true);animateTo(true);
+        // Ten-foot input has no pointer: after the panel opens the D-pad has to be inside it,
+        // otherwise the viewer presses DOWN and focus walks off into the page behind.
+        if(TvUi.isTv(getContext()))post(new Runnable(){@Override public void run(){if(expanded)focusSelectedRow();}});
     }
     void collapse(boolean animate){
         if(!expanded)return;expanded=false;setClickable(false);updateHeaderDescription();host.expansionChanged(false);
@@ -146,6 +194,9 @@ final class ServerSwitcher extends FrameLayout {
     }
     private void relayout(boolean ignored){
         if(getWidth()<=0||getHeight()<=0)return;
+        // On the rail the button itself is the control, so a collapsed panel would just be a
+        // second capsule parked on top of the rail entries. Keep it hidden until it opens.
+        if(TvUi.isTv(getContext()))material.setVisibility(expanded?VISIBLE:INVISIBLE);
         ServerSwitcherGeometry.Box b=bounds(expanded);
         FrameLayout.LayoutParams lp=(FrameLayout.LayoutParams)material.getLayoutParams();lp.leftMargin=b.left;lp.topMargin=b.top;lp.width=b.width;lp.height=b.height;material.setLayoutParams(lp);
         menu.setVisibility(expanded?VISIBLE:GONE);menu.setAlpha(1f);arrow.setRotation(expanded?180:0);
@@ -154,6 +205,13 @@ final class ServerSwitcher extends FrameLayout {
     private ServerSwitcherGeometry.Box bounds(boolean opened){
         int nameWidth=Math.round(title.getPaint().measureText(title.getText().toString()))+dp(36);
         int density=Math.round(getResources().getDisplayMetrics().density*100);
+        if(anchor!=null&&anchor.getWidth()>0&&anchor.getHeight()>0&&getWidth()>0&&getHeight()>0){
+            int[] at=new int[2];anchor.getLocationInWindow(at);
+            int[] own=new int[2];getLocationInWindow(own);
+            return ServerSwitcherGeometry.boundsBelow(at[0]-own[0],at[1]-own[1],
+                    anchor.getWidth(),anchor.getHeight(),getWidth(),getHeight(),
+                    safeTop,safeBottom,nameWidth,servers.size(),opened,density);
+        }
         return ServerSwitcherGeometry.bounds(getWidth(),getHeight(),safeTop,safeBottom,nameWidth,servers.size(),opened,density);
     }
     private void animateTo(boolean opened){
@@ -172,6 +230,19 @@ final class ServerSwitcher extends FrameLayout {
         a.addListener(new android.animation.AnimatorListenerAdapter(){@Override public void onAnimationEnd(android.animation.Animator animator){if(animation!=a)return;animation=null;relayout(false);
             if(expanded){for(int i=0;i<rows.getChildCount();i++)if(Boolean.TRUE.equals(rows.getChildAt(i).getTag())){material.select(rows.getChildAt(i),true);break;}}
         }});a.start();
+    }
+    /**
+     * DPAD_LEFT closes the panel instead of walking focus back into the page: on a television
+     * the list is a popup hanging off the rail, so left means "put this away", exactly like
+     * the back key. Everything else keeps travelling to the focused row.
+     */
+    @Override public boolean dispatchKeyEvent(android.view.KeyEvent e){
+        if(expanded&&e.getAction()==android.view.KeyEvent.ACTION_DOWN
+                &&e.getKeyCode()==android.view.KeyEvent.KEYCODE_DPAD_LEFT){
+            collapse(true);
+            return true;
+        }
+        return super.dispatchKeyEvent(e);
     }
     @Override protected void onSizeChanged(int w,int h,int ow,int oh){super.onSizeChanged(w,h,ow,oh);if(animation!=null){animation.cancel();animation=null;}relayout(false);}
     @Override protected void onDetachedFromWindow(){if(animation!=null){animation.cancel();animation=null;}expanded=false;setClickable(false);super.onDetachedFromWindow();}

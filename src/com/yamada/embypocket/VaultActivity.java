@@ -11,7 +11,7 @@ import android.widget.FrameLayout;
 /**
  * 秘密基地独立页面：同步主界面的全面屏安全区、壁纸/遮罩与液态玻璃取样背景。
  */
-public class VaultActivity extends Activity {
+public class VaultActivity extends TvActivity {
 
     private ServersPage page;
 

@@ -7,11 +7,29 @@ android {
     compileSdk 34
 
     defaultConfig {
-        applicationId 'com.YellowGoose.BaiPiao.tv'
         minSdk 23
         targetSdk 34
-        versionCode 344
-        versionName '2.71.0-opensource'
+        versionCode 357
+        versionName "2.71.13-uadevice"
+    }
+
+    /**
+     * Two products from one source tree:
+     *   phone - the upstream phone app, package unchanged, behaves exactly like upstream
+     *           (TvUi.isTv() is false on a touch phone, so every TV branch stays dormant)
+     *   tv    - the television build, package suffixed .tv, TvUi.isTv() forced true by the
+     *           package name so it lays itself out for a couch even on a phone-shaped box
+     */
+    flavorDimensions "channel"
+    productFlavors {
+        phone {
+            dimension "channel"
+            applicationId "com.YellowGoose.BaiPiao"
+        }
+        tv {
+            dimension "channel"
+            applicationId "com.YellowGoose.BaiPiao.tv"
+        }
     }
 
     signingConfigs {

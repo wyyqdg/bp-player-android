@@ -15,6 +15,10 @@ final class LayoutConfig {
 
     /** 内容最大宽度（px）；手机上不限制。 */
     static int contentMaxWidth(Context c) {
+        // A television is not a tablet: 820dp leaves two dead margins on a 1080p set.
+        // Give TV pages a wider column so the poster, the play row and the episode rail
+        // actually use the screen.
+        if (TvUi.isTv(c)) return Ui.dp(c, 1100);
         return isTablet(c) ? Ui.dp(c, 820) : Integer.MAX_VALUE;
     }
 
@@ -30,6 +34,10 @@ final class LayoutConfig {
         if (availableWidth <= 0) return fallback;
         int cell = Math.max(1, Ui.dp(c, minCellDp));
         int count = Math.max(2, availableWidth / cell);
-        return Math.max(fallback, Math.min(8, count));
+        int columns = Math.max(fallback, count);
+        // Ten-foot: 8 columns on a 1080p set shrinks every poster to a stamp. Six keeps the
+        // grid readable from the couch without wasting the width.
+        if (TvUi.isTv(c)) return Math.max(3, Math.min(6, columns));
+        return Math.min(8, columns);
     }
 }

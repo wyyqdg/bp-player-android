@@ -30,7 +30,7 @@ import java.util.List;
  * its state (the carousel would otherwise restart on every switch), the rest
  * rebuild on entry - they are cheap and always want fresh data.
  */
-public class MainActivity extends android.app.Activity
+public class MainActivity extends TvActivity
         implements HomePage.Host, ServersPage.ViewGroupHost, WatchPage.Host {
 
     static final String TAB_HOME    = "home";
@@ -80,6 +80,8 @@ public class MainActivity extends android.app.Activity
     /** Non-null only on the television build: the left rail replaces the phone tab bar. */
     private TvRail tvRail;
     private boolean tvMode;
+    /** Second press inside this window leaves the app on the television shell. */
+    private long tvBackAt;
     private final SettingsPage.Host settingsHost = day -> {
         UiStyle.setLumenDay(this, day);
         home = null; // Inactive while settings is visible; rebuild in the new palette on entry.
@@ -106,8 +108,25 @@ public class MainActivity extends android.app.Activity
         applyInsets();
         show(validTab(tab) ? tab : TAB_HOME);
         applyOpenServer(getIntent());
+        applyPlayIntent(getIntent());
         if (savedInstanceState == null) handleTraktIntent(getIntent());
         connections.startAll();DanmakuSources.probeAll(this,() -> {if(settingsPage!=null)settingsPage.refreshSources();});
+    }
+
+    /** Re-assert the TV full-screen flags: immersive-sticky is cleared by dialogs, IME and
+     *  some boxes' own start-up animation, and a cleared flag lets edge gestures reach the
+     *  launcher, so a DPAD-left on an empty screen could jump to the home screen. */
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus && tvMode) {
+            getWindow().getDecorView().setSystemUiVisibility(
+                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+        }
     }
 
     /** Sent by the vault page: switch to that server and land on the home tab. */
@@ -234,8 +253,17 @@ public class MainActivity extends android.app.Activity
         tvRail = new TvRail(this, new TvRail.Host() {
             @Override public void onTvTab(String tab) { show(tab); }
             @Override public void onTvSearch() { openSearch(); }
-            @Override public void onTvServerSwitcher() { openServers(); }
+            @Override public void onTvServerSwitcher() {
+                if (serverSwitcher == null) { show(TAB_SERVERS); return; }
+                // With nothing configured the quick list is empty, so land on the page that
+                // owns the add button instead of opening an empty panel.
+                if (store.servers().isEmpty()) { show(TAB_SERVERS); return; }
+                serverSwitcher.toggle();
+            }
         });
+        // The rail paints its own backgrounds; keep the theme pass from stamping card
+        // surfaces onto every entry (that is what turned the entries white on pale themes).
+        UiStyle.protect(tvRail);
         FrameLayout.LayoutParams rlp = new FrameLayout.LayoutParams(
                 Ui.dp(this, 196), FrameLayout.LayoutParams.MATCH_PARENT);
         rlp.gravity = Gravity.START;
@@ -244,6 +272,9 @@ public class MainActivity extends android.app.Activity
         pageHost = new FrameLayout(this);
         pageHost.setClipChildren(false);
         pageHost.setId(View.generateViewId());
+        // NOT focusable itself: on an empty page that would steal focus from the rail and the
+        // D-pad would be stuck on a blank container. An empty page simply leaves focus on the
+        // rail (right does nothing), and a page with cards takes focus through them.
         FrameLayout.LayoutParams plp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT);
         plp.leftMargin = Ui.dp(this, 196);
@@ -253,6 +284,25 @@ public class MainActivity extends android.app.Activity
         tvRail.setId(View.generateViewId());
         tvRail.setNextFocusRightId(pageHost.getId());
         pageHost.setNextFocusLeftId(tvRail.getId());
+
+        // Phone-parity server switch: the same glass panel, only hung underneath the rail
+        // entry that opens it instead of being pinned to the screen corner.
+        serverSwitcher = new ServerSwitcher(this, pageHost, new ServerSwitcher.Host() {
+            @Override public List<Server> servers() { return store.servers(); }
+            @Override public String activeServerId() { return activeServer(); }
+            @Override public boolean failed(String id) { return connections != null && connections.failed(id); }
+            @Override public void selectServer(String id) {
+                switchServerInPlace(id);
+                if (home != null) home.reload();
+            }
+            @Override public void expansionChanged(boolean open) {
+                // Closing the panel always hands the D-pad back to the rail entry, otherwise
+                // focus is left on a row that is about to be hidden.
+                if (!open && tvRail != null) tvRail.focusServerEntry();
+            }
+        });
+        serverSwitcher.anchorTo(tvRail.serverEntry());
+        shell.addView(serverSwitcher, new FrameLayout.LayoutParams(-1, -1));
         return shell;
     }
 
@@ -703,7 +753,13 @@ public class MainActivity extends android.app.Activity
         int flags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
                 | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
                 | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
-        if (UiStyle.isLumenDay(this)) {
+        if (tvMode) {
+            // Television: a real 10-foot full screen. Status and navigation bars are 3 cm of
+            // wasted glass on a set and the D-pad cannot reach them, so hide both.
+            flags |= View.SYSTEM_UI_FLAG_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
+        } else if (UiStyle.isLumenDay(this)) {
             if (android.os.Build.VERSION.SDK_INT >= 23) flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
             if (android.os.Build.VERSION.SDK_INT >= 26) flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
         }
@@ -778,7 +834,7 @@ public class MainActivity extends android.app.Activity
             navCollapsed = navAnimating = false;
             navPhase = 1f;
         }
-        if(serverSwitcher!=null){serverSwitcher.setVisibility(TAB_HOME.equals(tab)?View.VISIBLE:View.GONE);serverSwitcher.refresh();}
+        if(serverSwitcher!=null){serverSwitcher.setVisibility((tvMode||TAB_HOME.equals(tab))?View.VISIBLE:View.GONE);serverSwitcher.refresh();}
         if(searchButton!=null){
             searchButton.setVisibility(TAB_HOME.equals(tab)?View.VISIBLE:View.GONE);
         }
@@ -905,6 +961,16 @@ public class MainActivity extends android.app.Activity
         if(TAB_SETTINGS.equals(current)&&settingsPage!=null&&settingsPage.back())return;
         if(TAB_SERVERS.equals(current)&&serversPage!=null&&serversPage.back())return;
         if (!TAB_HOME.equals(current)) { show(TAB_HOME); return; }
+        if (tvMode) {
+            // A remote's back key is one thumb-width from the D-pad, and leaving the app by
+            // accident on a television means picking the launcher up again. Require a second
+            // press inside two seconds, the same convention every TV client uses.
+            long now = android.os.SystemClock.elapsedRealtime();
+            if (now - tvBackAt < 2000) { super.onBackPressed(); return; }
+            tvBackAt = now;
+            toastMsg("再按一次返回退出");
+            return;
+        }
         super.onBackPressed();
     }
 
@@ -948,9 +1014,14 @@ public class MainActivity extends android.app.Activity
         searchPanel = new SearchPanel(this, store, activeServer(), this::closeSearch);
         if (tvMode) {
             // The TV shell has no glass chrome at all, so skip every glassBar/searchButton touch.
+            // Keep the rail mounted and inset the panel by its width: a full-bleed panel here
+            // would read as a different screen and breaks the left-alignment of every other page.
             pageHost.setVisibility(View.INVISIBLE);
             if (home != null && TAB_HOME.equals(current)) home.setServerMenuOpen(true);
-            shellRef.addView(searchPanel, new FrameLayout.LayoutParams(-1, -1));
+            FrameLayout.LayoutParams slp = new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT);
+            slp.leftMargin = Ui.dp(this, 196);
+            shellRef.addView(searchPanel, slp);
             searchPanel.show();
             if (searchPanel.isAttachedToWindow()) searchPanel.requestApplyInsets();
             return;
@@ -977,10 +1048,11 @@ public class MainActivity extends android.app.Activity
         old.dispose();
         if (old.getParent() instanceof ViewGroup) ((ViewGroup) old.getParent()).removeView(old);
         pageHost.setVisibility(View.VISIBLE);
-        glassBar.setVisibility(View.VISIBLE);
+        if (glassBar != null) glassBar.setVisibility(View.VISIBLE);
         if (serverSwitcher != null) serverSwitcher.setVisibility(TAB_HOME.equals(current) ? View.VISIBLE : View.GONE);
         if (home != null && TAB_HOME.equals(current)) home.setServerMenuOpen(false);
         syncSearchButton();
+        if (tvMode && tvRail != null) { tvRail.select(current); tvRail.focusSelected(); }
     }
     private String activeServer(){
         String remembered=store.setting("last_server_id","");List<Server> all=store.servers();
@@ -1003,6 +1075,25 @@ public class MainActivity extends android.app.Activity
             if(TAB_HOME.equals(current)&&home!=null)home.reload();
             else if(TAB_FAV.equals(current)&&watch!=null)watch.reload();
         }
+    }
+
+    /**
+     * Launch a specific item by id on the active server:
+     * {@code adb shell am start -n <pkg>/com.yamada.embypocket.MainActivity --es bp_play <itemId>}
+     * Handy for checking one file (codec, resolution, subtitles) without walking the UI.
+     */
+    private void applyPlayIntent(android.content.Intent it) {
+        if (it == null) return;
+        String raw = it.getStringExtra("bp_play");
+        if (raw == null || raw.trim().isEmpty()) return;
+        it.removeExtra("bp_play");
+        final String itemId = raw.trim();
+        if (shellRef == null) return;
+        shellRef.postDelayed(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            Server s = store.server(activeServer());
+            if (s != null) Playback.start(this, s, itemId, "", 0);
+        }, 700);
     }
 
     @Override public void play(String serverId, String itemId, String name, long positionTicks) {
@@ -1032,19 +1123,28 @@ public class MainActivity extends android.app.Activity
                             android.view.ViewGroup.LayoutParams.MATCH_PARENT));
         }
         if(Boolean.TRUE.equals(v.getTag("server.editor.fullscreen".hashCode()))){
-            pageHost.setVisibility(View.INVISIBLE);glassBar.setVisibility(View.INVISIBLE);searchButton.setVisibility(View.INVISIBLE);
+            pageHost.setVisibility(View.INVISIBLE);
+            // The TV shell has no glass chrome at all; both fields are null there.
+            if (glassBar != null) glassBar.setVisibility(View.INVISIBLE);
+            if (searchButton != null) searchButton.setVisibility(View.INVISIBLE);
             if(serverSwitcher!=null)serverSwitcher.setVisibility(View.INVISIBLE);
         }
-        overlayLayer.addView(v, new FrameLayout.LayoutParams(
+        FrameLayout.LayoutParams vlp = new FrameLayout.LayoutParams(
                 android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-                android.view.ViewGroup.LayoutParams.MATCH_PARENT));
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT);
+        // The TV shell keeps the rail visible under a full-screen editor; start the editor
+        // after the rail so the two do not overlap.
+        if (tvMode) vlp.leftMargin = Ui.dp(this, 196);
+        overlayLayer.addView(v, vlp);
 
         UiStyle.applyTree(v, "servers");
     }
 
     @Override public void detach(android.view.View v) {
         if(Boolean.TRUE.equals(v.getTag("server.editor.fullscreen".hashCode()))){
-            pageHost.setVisibility(View.VISIBLE);glassBar.setVisibility(View.VISIBLE);syncSearchButton();
+            pageHost.setVisibility(View.VISIBLE);
+            if (glassBar != null) glassBar.setVisibility(View.VISIBLE);
+            syncSearchButton();
             if(serverSwitcher!=null)serverSwitcher.setVisibility(TAB_HOME.equals(current)?View.VISIBLE:View.GONE);
         }
         if (overlayLayer != null) {
