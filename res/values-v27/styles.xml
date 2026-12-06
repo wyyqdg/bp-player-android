@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- API 27 added windowLightNavigationBar. Keeping it here means the base theme stays
+     inflatable on Android 6, where the attribute does not exist. -->
+<resources>
+    <style name="Theme.EmbyPocket" parent="Theme.EmbyPocket.Base">
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+</resources>

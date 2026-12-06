@@ -141,10 +141,13 @@ public final class KeepAliveJobs extends JobService {
         try {
             PersistableBundle x=new PersistableBundle();
             x.putString("server",s.id);x.putString("key",k);x.putInt("revision",a.revision);
-            JobInfo info=new JobInfo.Builder(a.jobId,new ComponentName(c,KeepAliveJobs.class))
+            JobInfo.Builder b=new JobInfo.Builder(a.jobId,new ComponentName(c,KeepAliveJobs.class))
                 .setPersisted(true).setExtras(x).setMinimumLatency(Math.max(0,due-System.currentTimeMillis()))
                 .setRequiredNetworkType(a.wifiOnly?JobInfo.NETWORK_TYPE_UNMETERED:JobInfo.NETWORK_TYPE_ANY)
-                .setRequiresBatteryNotLow(true).setBackoffCriteria(YIELD,JobInfo.BACKOFF_POLICY_LINEAR).build();
+                .setBackoffCriteria(YIELD,JobInfo.BACKOFF_POLICY_LINEAR);
+            // setRequiresBatteryNotLow is API 26; on Android 6 the job just runs without it.
+            if(android.os.Build.VERSION.SDK_INT>=26)b.setRequiresBatteryNotLow(true);
+            JobInfo info=b.build();
             if(j!=null&&j.schedule(info)==JobScheduler.RESULT_SUCCESS){
                 prefs(c).edit().putLong(k+"due",due).apply();return true;
             }
@@ -170,7 +173,9 @@ public final class KeepAliveJobs extends JobService {
             if(!a.enabled||!s.signedIn()||a.jobId<FIRST_JOB)continue;
             if(active!=null&&prefix(s).equals(active.key))continue;
             if(a.nextDue>0&&a.nextDue<=now){start(c,s,false);continue;}
-            if(j.getPendingJob(a.jobId)==null)schedule(c,s,a,a.nextDue>0?a.nextDue:now);
+            // getPendingJob is API 24. On Android 6 schedule unconditionally: JobScheduler
+            // replaces a pending job with the same id, so nothing is duplicated.
+            if(android.os.Build.VERSION.SDK_INT<24||j.getPendingJob(a.jobId)==null)schedule(c,s,a,a.nextDue>0?a.nextDue:now);
         }
     }
 

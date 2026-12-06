@@ -512,7 +512,7 @@ public final class DownloadEngine {
             c.setRequestProperty("User-Agent",PlaybackUa.current());
             int code = c.getResponseCode();
             if (code >= 400) throw new IOException("HTTP " + code);
-            long len = c.getContentLengthLong();
+            long len = Util.contentLength(c);
             t.total = len;
             in = new BufferedInputStream(c.getInputStream(), BUF);
             out = new FileOutputStream(t.filePath);

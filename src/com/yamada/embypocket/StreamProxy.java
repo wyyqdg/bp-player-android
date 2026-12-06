@@ -322,7 +322,7 @@ public final class StreamProxy {
                 status = c.getResponseCode();
                 String ct = c.getContentType();
                 if (ct != null && !ct.isEmpty()) ctype = ct;
-                contentLength = c.getContentLengthLong();
+                contentLength = Util.contentLength(c);
                 contentRange = c.getHeaderField("Content-Range");
                 String cl = c.getHeaderField("Content-Length");
                 if (cl != null && totalLength < 0) totalLength = parseLong(cl, -1);

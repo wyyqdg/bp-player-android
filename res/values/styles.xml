@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.EmbyPocket" parent="@android:style/Theme.DeviceDefault.NoActionBar">
+    <!-- Base theme. windowLightNavigationBar (API 27) lives in values-v27, because this app
+         must still inflate cleanly on Android 6. -->
+    <style name="Theme.EmbyPocket.Base" parent="@android:style/Theme.DeviceDefault.NoActionBar">
         <item name="android:windowBackground">#FF0E1014</item>
         <!-- Edge-to-edge: both system bars are transparent so the WebView glass
              runs underneath them. The real inset heights are injected into the
@@ -10,8 +12,9 @@
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">false</item>
-        <item name="android:windowLightNavigationBar">false</item>
     </style>
+
+    <style name="Theme.EmbyPocket" parent="Theme.EmbyPocket.Base" />
 
     <style name="Theme.EmbyPocket.Player" parent="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen">
         <item name="android:windowBackground">#FF000000</item>

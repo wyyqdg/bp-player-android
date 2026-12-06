@@ -34,6 +34,22 @@ public final class Util {
         }
     }
 
+    /**
+     * Content-Length as a long.
+     *
+     * URLConnection#getContentLengthLong arrived in API 24 and this app runs on Android 6,
+     * where calling it throws NoSuchMethodError. Parse the header instead and fall back to
+     * the int accessor, which is what every other client on that platform does.
+     */
+    public static long contentLength(java.net.URLConnection c) {
+        if (c == null) return -1;
+        try {
+            String raw = c.getHeaderField("Content-Length");
+            if (raw != null && !raw.trim().isEmpty()) return Long.parseLong(raw.trim());
+        } catch (Exception ignored) {}
+        return c.getContentLength();
+    }
+
     /** Percent-encode a query value (space as %20). */
     public static String enc(String s) {
         if (s == null) return "";

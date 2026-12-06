@@ -357,7 +357,7 @@ public final class ServerIconStore {
                     url=next; continue;
                 }
                 if(status!=200) throw new IOException("Icon HTTP status "+status);
-                long length=h.getContentLengthLong();
+                long length=Util.contentLength(h);
                 if(length>max) throw new IOException("Icon download exceeds limit");
                 try(InputStream in=h.getInputStream()) { return new Download(readBytes(in,max),url); }
             } finally { h.disconnect(); }

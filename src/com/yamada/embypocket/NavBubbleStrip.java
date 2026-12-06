@@ -178,9 +178,12 @@ class NavBubbleStrip extends LinearLayout {
         float radius=railBounds.height()*.5f;
         if(getParent() instanceof Glass.Panel){
             View panel=(View)getParent();
-            panel.getOutlineProvider().getOutline(panel,railOutline);
-            if(railOutline.getRect(railBounds)){
-                railBounds.offset(-getLeft(),-getTop());radius=railOutline.getRadius();
+            // Outline#getRect / getRadius are API 24; on Android 6 keep the computed radius.
+            if(android.os.Build.VERSION.SDK_INT>=24){
+                panel.getOutlineProvider().getOutline(panel,railOutline);
+                if(railOutline.getRect(railBounds)){
+                    railBounds.offset(-getLeft(),-getTop());radius=railOutline.getRadius();
+                }
             }
         }
         float inset=1.6f*dp,edge=2.5f*dp;

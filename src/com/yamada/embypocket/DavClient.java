@@ -84,9 +84,18 @@ final class DavClient {
                 SSLSocket ssl = (SSLSocket) SSLSocketFactory.getDefault()
                         .createSocket(host, port);
                 SSLParameters params = ssl.getSSLParameters();
-                params.setEndpointIdentificationAlgorithm("HTTPS");
+                // setEndpointIdentificationAlgorithm is API 24. On Android 6 do the same
+                // check with the platform hostname verifier after the handshake instead of
+                // leaving the connection unverified.
+                boolean jdkHostCheck = android.os.Build.VERSION.SDK_INT >= 24;
+                if (jdkHostCheck) params.setEndpointIdentificationAlgorithm("HTTPS");
                 ssl.setSSLParameters(params);
                 ssl.startHandshake();
+                if (!jdkHostCheck && !javax.net.ssl.HttpsURLConnection.getDefaultHostnameVerifier()
+                        .verify(host, ssl.getSession())) {
+                    ssl.close();
+                    throw new java.io.IOException("TLS hostname verification failed: " + host);
+                }
                 socket = ssl;
             } else {
                 socket = new Socket();

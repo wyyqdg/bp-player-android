@@ -121,8 +121,11 @@ final class KeepAlivePlayback {
                         .setMaxVideoSize(1280,720)
                         .build());
                 if(video){
-                    sink=ImageReader.newInstance(1280,720,ImageFormat.PRIVATE,3,
-                            HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE|HardwareBuffer.USAGE_GPU_COLOR_OUTPUT);
+                    // The hardware-buffer overload is API 29; Android 6 gets the plain one,
+                    // which also allocates a graphic buffer for the sink.
+                    sink=android.os.Build.VERSION.SDK_INT>=29
+                            ? Sink29.create()
+                            : ImageReader.newInstance(1280,720,ImageFormat.PRIVATE,3);
                     sink.setOnImageAvailableListener(reader->{
                         try(android.media.Image image=reader.acquireLatestImage()){if(image!=null)frame=true;}
                         catch(IllegalStateException ignored){}
@@ -143,8 +146,14 @@ final class KeepAlivePlayback {
                 else finish(false,"后台播放器启动失败");
             }
         }
-        private String stallDetail="";
-        private void stalled(int state,long position,long buffered){
+        /** Isolated so Android 6 never verifies the API 29 overload or HardwareBuffer. */
+        private static final class Sink29 {
+            static ImageReader create(){
+                return ImageReader.newInstance(1280,720,ImageFormat.PRIVATE,3,
+                        HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE|HardwareBuffer.USAGE_GPU_COLOR_OUTPUT);
+            }
+        }
+        private String stallDetail="";        private void stalled(int state,long position,long buffered){
             String text=state==Player.STATE_BUFFERING?"缓冲中":state==Player.STATE_IDLE?"播放器空闲"
                     :state==Player.STATE_READY?"已就绪但未推进":"状态 "+state;
             stallDetail=text+" · 位置 "+position/1000+" 秒 · 已缓冲 "+buffered/1000+" 秒";

@@ -479,7 +479,7 @@ public final class DanmakuApi {
                 }
                 if (status == 429) throw new ApiException(status, "Danmaku API rate/usage quota exceeded; retry later");
                 if (status < 200 || status >= 300) throw new ApiException(status, "Danmaku API HTTP " + status);
-                if (connection.getContentLengthLong() > MAX_RESPONSE_BYTES)
+                if (Util.contentLength(connection) > MAX_RESPONSE_BYTES)
                     throw new ApiException(status, "Danmaku response exceeds 8 MiB limit");
                 byte[] wire;
                 try (InputStream input = connection.getInputStream()) {

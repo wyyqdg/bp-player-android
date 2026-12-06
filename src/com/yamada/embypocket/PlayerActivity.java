@@ -1090,7 +1090,7 @@ private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 
                 android.graphics.Insets cut=insets.getInsetsIgnoringVisibility(android.view.WindowInsets.Type.displayCutout());
                 safeLeft=cut.left;safeRight=cut.right;
                 safeTop=cut.top;safeBottom=cut.bottom;
-            } else if(insets.getDisplayCutout()!=null) {
+            } else if(Build.VERSION.SDK_INT>=28&&insets.getDisplayCutout()!=null) {
                 safeTop=insets.getDisplayCutout().getSafeInsetTop();
                 safeLeft=insets.getDisplayCutout().getSafeInsetLeft();
                 safeRight=insets.getDisplayCutout().getSafeInsetRight();
@@ -2613,7 +2613,7 @@ private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 
                 long cost = System.currentTimeMillis() - t0;
                 out.append("HTTP: ").append(code).append("（").append(cost).append(" ms）\n");
                 out.append("Content-Type: ").append(String.valueOf(c.getContentType())).append('\n');
-                out.append("Content-Length: ").append(c.getContentLengthLong()).append('\n');
+                out.append("Content-Length: ").append(Util.contentLength(c)).append('\n');
                 out.append("Content-Range: ").append(String.valueOf(c.getHeaderField("Content-Range"))).append('\n');
                 out.append("Server: ").append(String.valueOf(c.getHeaderField("Server"))).append('\n');
             } catch (Throwable t) {
