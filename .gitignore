@@ -6,6 +6,9 @@ out-lite/
 *.jks
 *.keystore
 *.hprof
+*.class
+*.log
+__pycache__/
 .gradle/
 build/
 .tmp/
