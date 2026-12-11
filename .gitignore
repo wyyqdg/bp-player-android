@@ -11,6 +11,8 @@ out-lite/
 __pycache__/
 .gradle/
 build/
+dist/
+pip-*/
 .tmp/
 .codebase-memory/
 .DS_Store
