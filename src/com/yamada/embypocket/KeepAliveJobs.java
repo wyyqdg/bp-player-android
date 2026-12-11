@@ -9,12 +9,16 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Handler;
+import android.net.ConnectivityManager;
+import android.net.NetworkInfo;
 import android.os.Looper;
 import android.os.PersistableBundle;
 import android.os.SystemClock;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /** One persisted Android job per opted-in account, one background decoder per process.
  * Settings take effect immediately: an overdue schedule starts in-process instead of
@@ -24,6 +28,7 @@ public final class KeepAliveJobs extends JobService {
     private static final String PREFS="server_watch_schedule";
     private static final int FIRST_JOB=19000;
     private static final Handler MAIN=new Handler(Looper.getMainLooper());
+    private static final ExecutorService CATALOG=Executors.newSingleThreadExecutor();
     private static final Set<Activity> PLAYERS=Collections.newSetFromMap(new IdentityHashMap<>());
     private static Run active;
     private Run mine;
@@ -32,8 +37,10 @@ public final class KeepAliveJobs extends JobService {
         boolean enabled,wifiOnly=true;
         int days=30,leadDays=2,minutes=10;
         boolean customCycle=false;
-        String itemId="",itemName="",status="";
-        long lastSuccess,nextDue;
+        String itemId="",itemName="",itemType="",cursorItemId="",status="";
+        int goalHours=KeepAliveCalendar.DEFAULT_GOAL_HOURS;
+        String monthKey="";
+        long monthTotalMs,lastSuccess,nextDue;
         int jobId,revision;
     }
     private static SharedPreferences prefs(Context c){return c.getSharedPreferences(PREFS,MODE_PRIVATE);}
@@ -48,14 +55,20 @@ public final class KeepAliveJobs extends JobService {
         a.enabled=p.getBoolean(k+"enabled",false);a.wifiOnly=p.getBoolean(k+"unmetered",true);
         a.days=p.getInt(k+"days",30);a.leadDays=p.getInt(k+"lead",2);a.minutes=p.getInt(k+"minutes",10);
         a.customCycle=p.getBoolean(k+"custom",false);
-        a.itemId=p.getString(k+"item","");a.itemName=p.getString(k+"title","");a.status=p.getString(k+"status","");
+        a.itemId=p.getString(k+"item","");a.itemName=p.getString(k+"title","");a.itemType=p.getString(k+"type","");
+        a.cursorItemId=p.getString(k+"cursor","");a.status=p.getString(k+"status","");
+        a.goalHours=KeepAliveCalendar.clampGoalHours(p.getInt(k+"goalHours",KeepAliveCalendar.DEFAULT_GOAL_HOURS));
+        long now=System.currentTimeMillis();a.monthKey=KeepAliveCalendar.monthKey(now,java.util.TimeZone.getDefault());
+        String storedMonth=p.getString(k+"month","");
+        a.monthTotalMs=KeepAliveCalendar.resetForMonth(storedMonth,p.getLong(k+"monthMs",0),a.monthKey);
+        if(!a.monthKey.equals(storedMonth))p.edit().putString(k+"month",a.monthKey).putLong(k+"monthMs",0).apply();
         a.lastSuccess=p.getLong(k+"last",0);a.nextDue=p.getLong(k+"due",0);
         a.jobId=p.getInt(k+"job",0);a.revision=p.getInt(k+"rev",0);
         long stamped=ServerStamp.lastConfirmed(s);
         if(stamped>a.lastSuccess){
-            // A confirmed report from any path (foreground or background) restarts the cycle.
             a.lastSuccess=stamped;
-            a.nextDue=next(stamped,a.days,a.leadDays);
+            if(a.enabled&&a.nextDue>0&&a.nextDue<=now&&now-stamped<DAY)
+                a.nextDue=now+RETRY;
         }
         if(active!=null&&active.key.equals(k))
             a.status="正在后台播放并回传 · 已 "+elapsed(SystemClock.elapsedRealtime()-active.startedAt);
@@ -66,6 +79,14 @@ public final class KeepAliveJobs extends JobService {
         return s<60? s+" 秒" : s<3600? (s/60)+" 分 "+(s%60)+" 秒" : (s/3600)+" 小时 "+((s%3600)/60)+" 分";
     }
     private static JobScheduler scheduler(Context c){return c.getSystemService(JobScheduler.class);}
+    private static boolean networkAllowed(Context c,Config a){
+        if(!a.wifiOnly)return true;
+        try{
+            ConnectivityManager cm=(ConnectivityManager)c.getSystemService(Context.CONNECTIVITY_SERVICE);
+            NetworkInfo info=cm==null?null:cm.getActiveNetworkInfo();
+            return info!=null&&info.isConnected()&&!cm.isActiveNetworkMetered();
+        }catch(RuntimeException ignored){return false;}
+    }
     static long next(long since,int days,int lead){return since+Math.max(1,days-lead)*DAY;}
 
     /** Persist, reschedule, and start right away when the new plan is already due. */
@@ -75,21 +96,31 @@ public final class KeepAliveJobs extends JobService {
         Config old=config(c,s);String k=prefix(s);SharedPreferences p=prefs(c);
         a.days=range(a.days,1,365);a.leadDays=range(a.leadDays,0,a.days-1);a.minutes=range(a.minutes,1,120);
         a.itemId=clean(a.itemId).trim();a.itemName=clean(a.itemName);
-        a.enabled=a.enabled&&!a.itemId.isEmpty()&&s.signedIn();
+        a.enabled=a.enabled&&!a.itemId.isEmpty()&&s.signedIn()&&
+                (a.itemType.isEmpty()||KeepAliveCalendar.playableType(a.itemType)||"Series".equals(a.itemType));
         a.jobId=old.jobId;a.revision=old.revision+1;a.lastSuccess=old.lastSuccess;
         a.nextDue=a.enabled?(old.lastSuccess>0?next(old.lastSuccess,a.days,a.leadDays):System.currentTimeMillis()):0;
-        boolean due=a.enabled&&a.nextDue<=System.currentTimeMillis();
+        boolean due=a.enabled&&!KeepAliveCalendar.goalReached(a.monthTotalMs,a.goalHours)
+                &&a.nextDue<=System.currentTimeMillis();
         a.status=!a.enabled?"已关闭":due?"即将开始":"等待系统调度";
         SharedPreferences.Editor e=p.edit();
         if(a.enabled&&a.jobId<FIRST_JOB){a.jobId=p.getInt("nextJob",FIRST_JOB);e.putInt("nextJob",a.jobId+1);}
         e.putBoolean(k+"enabled",a.enabled).putBoolean(k+"unmetered",a.wifiOnly)
          .putInt(k+"days",a.days).putInt(k+"lead",a.leadDays).putInt(k+"minutes",a.minutes)
          .putBoolean(k+"custom",a.customCycle)
+         .putInt(k+"goalHours",KeepAliveCalendar.clampGoalHours(a.goalHours))
+         .putString(k+"month",a.monthKey).putLong(k+"monthMs",a.monthTotalMs)
          .putInt(k+"job",a.jobId).putInt(k+"rev",a.revision)
          .putString(k+"item",a.itemId).putString(k+"title",a.itemName)
+         .putString(k+"type",a.itemType).putString(k+"cursor",a.cursorItemId)
          .putString(k+"status",a.status).putLong(k+"due",a.nextDue).apply();
         cancelScheduled(c,a.jobId);
-        if(!a.enabled)return;
+        if(!a.enabled){
+            // Disabling must leave no background task behind, not only cancel future schedules.
+            Run running=active;
+            if(running!=null&&k.equals(running.key))stopRun(running,k,false,0);
+            return;
+        }
         if(due&&startIfDue&&(active==null||!prefix(s).equals(active.key)))start(c,s,false);
         else schedule(c,s,a,a.nextDue);
     }
@@ -106,19 +137,23 @@ public final class KeepAliveJobs extends JobService {
         return start(c,s,true);
     }
 
-    /** Manual abort: stop the running playback without touching the schedule. */
+    /** Manual abort preserves future plans and defers overdue plans by the normal retry interval. */
     static boolean stop(Context c,Server s){
         String k=prefix(s);
         Run r=active;
         boolean running=r!=null&&k.equals(r.key);
         if(running)stopRun(r,k,false,0);
         Config a=config(c,s);
+        long due=running&&a.enabled
+                ?KeepAliveSchedulePolicy.afterManualStop(a.nextDue,System.currentTimeMillis(),RETRY):a.nextDue;
+        // Persist the deferred due time before asking JobScheduler: restore() must also
+        // honour the interruption if the scheduler is temporarily unavailable.
         prefs(c).edit().putString(k+"status",running?"已手动中断":"当前没有在运行")
-                .putInt(k+"rev",a.revision+1).apply();
+                .putLong(k+"due",due).putInt(k+"rev",a.revision+1).apply();
         if(running&&a.enabled){
+            cancelScheduled(c,a.jobId);
             // Re-read so the queued job carries the incremented revision, not the stale one.
             Config fresh=config(c,s);
-            long due=fresh.nextDue>0?fresh.nextDue:System.currentTimeMillis()+RETRY;
             schedule(c,s,fresh,due);
         }
         return running;
@@ -138,6 +173,8 @@ public final class KeepAliveJobs extends JobService {
     }
     private static boolean schedule(Context c,Server s,Config a,long due){
         String k=prefix(s);JobScheduler j=scheduler(c);
+        if(KeepAliveCalendar.goalReached(a.monthTotalMs,a.goalHours))
+            due=Math.max(due,KeepAliveCalendar.nextMonthStart(System.currentTimeMillis(),java.util.TimeZone.getDefault()));
         try {
             PersistableBundle x=new PersistableBundle();
             x.putString("server",s.id);x.putString("key",k);x.putInt("revision",a.revision);
@@ -172,6 +209,9 @@ public final class KeepAliveJobs extends JobService {
             Config a=config(c,s);
             if(!a.enabled||!s.signedIn()||a.jobId<FIRST_JOB)continue;
             if(active!=null&&prefix(s).equals(active.key))continue;
+            if(KeepAliveCalendar.goalReached(a.monthTotalMs,a.goalHours)){
+                schedule(c,s,a,monthDue());continue;
+            }
             if(a.nextDue>0&&a.nextDue<=now){start(c,s,false);continue;}
             // getPendingJob is API 24. On Android 6 schedule unconditionally: JobScheduler
             // replaces a pending job with the same id, so nothing is duplicated.
@@ -220,31 +260,68 @@ public final class KeepAliveJobs extends JobService {
     }
 
     static boolean inForegroundPlayback(){return !PLAYERS.isEmpty();}
-    /** Real foreground viewing counts for the same cycle; a paused or backgrounded player does not. */
-    static void foregroundViewing(Server s,long activeMs){
-        if(s==null||activeMs<=0)return;
-        Config a=config(PocketApp.ctx(),s);
-        if(!a.enabled||activeMs<a.minutes*60_000L)return;
-        long now=System.currentTimeMillis();
-        Server liveServer=PocketApp.store()==null?null:PocketApp.store().server(s.id);
-        // Only count viewing whose reports were actually accepted by the server.
-        if(liveServer==null||now-ServerStamp.lastConfirmed(liveServer)>5*60_000L)return;
-        if(now-(a.lastSuccess>0?a.lastSuccess:a.nextDue-a.days*DAY)<DAY)return;
-        String k=prefix(s);
-        long when=next(now,a.days,a.leadDays);
-        prefs(PocketApp.ctx()).edit().putLong(k+"last",now)
-                .putString(k+"status","本周期已正常观看，跳过自动保号")
-                .putLong(k+"due",when).putInt(k+"rev",a.revision+1).apply();
-        Server live=PocketApp.store().server(s.id);
-        if(live!=null)schedule(PocketApp.ctx(),live,a,when);
+    /** Count only position deltas sampled while the foreground player is advancing. */
+    static synchronized void foregroundViewing(Server s,long deltaMs){
+        creditMonth(s,deltaMs);
     }
+    private static synchronized long creditMonth(Server s,long deltaMs){
+        Context c=PocketApp.ctx();if(c==null||s==null||deltaMs<=0)return 0;
+        String k=prefix(s),month=KeepAliveCalendar.monthKey(System.currentTimeMillis(),java.util.TimeZone.getDefault());
+        SharedPreferences p=prefs(c);
+        if(!p.getBoolean(k+"enabled",false))return 0;
+        String saved=p.getString(k+"month","");
+        long total=KeepAliveCalendar.resetForMonth(saved,p.getLong(k+"monthMs",0),month);
+        int goal=KeepAliveCalendar.clampGoalHours(p.getInt(k+"goalHours",KeepAliveCalendar.DEFAULT_GOAL_HOURS));
+        long cap=goal*KeepAliveCalendar.HOUR_MS;
+        long next=KeepAliveCalendar.addProgress(total,deltaMs);
+        p.edit().putString(k+"month",month).putLong(k+"monthMs",next).apply();
+        if(next>=cap&&total<cap){
+            Server live=PocketApp.store()==null?null:PocketApp.store().server(s.id);
+            Config current=config(c,live==null?s:live);
+            if(current.enabled){
+                long due=monthDue();
+                p.edit().putString(k+"status","本月观看目标已完成，等待下月").putLong(k+"due",due).apply();
+                schedule(c,live==null?s:live,current,due);
+            }
+        }
+        return next;
+    }
+    static long[] monthlyProgress(Context c,Server s){
+        Config a=config(c,s);return new long[]{a.monthTotalMs,a.goalHours*KeepAliveCalendar.HOUR_MS,
+                KeepAliveCalendar.goalReached(a.monthTotalMs,a.goalHours)?1:0};
+    }
+    static long monthDue(){return KeepAliveCalendar.nextMonthStart(System.currentTimeMillis(),java.util.TimeZone.getDefault());}
     private static int started;
     static boolean inForeground(){return started>0;}
     static void appStarted(){started++;}
     static void appStopped(){started=Math.max(0,started-1);}
     /** Foreground viewing runs alongside the muted background run; nothing yields. */
-    static void playerStarted(Activity a){PLAYERS.add(a);}
-    static void playerStopped(Activity a){PLAYERS.remove(a);}
+    static void playerStarted(Activity a){
+        PLAYERS.add(a);
+        Run r=active;
+        if(r!=null){
+            stopRun(r,r.key,false,0);
+            Config current=config(PocketApp.ctx(),r.server);
+            if(current.enabled){
+                long due=System.currentTimeMillis()+RETRY;
+                prefs(PocketApp.ctx()).edit().putString(r.key+"status","前台观影中，后台播放已暂停")
+                        .putLong(r.key+"due",due).apply();
+                schedule(PocketApp.ctx(),r.server,current,due);
+            }
+        }
+    }
+    static void playerStopped(Activity a,Server viewedServer){
+        if(!PLAYERS.remove(a)||!PLAYERS.isEmpty()||viewedServer==null)return;
+        Context c=PocketApp.ctx();if(c==null)return;
+        Config cfg=config(c,viewedServer);if(!cfg.enabled||!viewedServer.signedIn())return;
+        long now=System.currentTimeMillis();
+        if(KeepAliveCalendar.goalReached(cfg.monthTotalMs,cfg.goalHours)){
+            schedule(c,viewedServer,cfg,monthDue());return;
+        }
+        // Respect the explicit manual interrupt's persisted retry window.
+        if("已手动中断".equals(cfg.status)&&cfg.nextDue>now){schedule(c,viewedServer,cfg,cfg.nextDue);return;}
+        start(c,viewedServer,false);
+    }
 
     // ------------------------------------------------------------------ run engine
 
@@ -252,11 +329,12 @@ public final class KeepAliveJobs extends JobService {
         final KeepAliveJobs service;final JobParameters params;
         final Server server;final Config config;final String key;final long startedAt=SystemClock.elapsedRealtime();
         Runnable cancel;
+        String playbackItemId="";long monthReportedMs;
         volatile long playedMs,requiredMs,writtenAt;volatile String stall="";
         Run(KeepAliveJobs service,JobParameters params,Server server,Config config){
             this.service=service;this.params=params;this.server=server;this.config=config;key=prefix(server);
             requiredMs=config.minutes*60_000L;
-            playedMs=resumeCredit(server);
+            playedMs=resumeCredit(server);monthReportedMs=playedMs;
         }
     }
 
@@ -266,25 +344,53 @@ public final class KeepAliveJobs extends JobService {
         if(live==null)live=s;
         Config a=config(c,live);
         if(!live.signedIn()||a.itemId.isEmpty())return false;
+        if(!networkAllowed(c,a)){
+            prefs(c).edit().putString(prefix(live)+"status","等待不计费网络，稍后重试").apply();
+            schedule(c,live,a,System.currentTimeMillis()+RETRY);return false;
+        }
+        if(!manual&&KeepAliveCalendar.goalReached(a.monthTotalMs,a.goalHours)){
+            schedule(c,live,a,monthDue());return false;
+        }
+        if(!PLAYERS.isEmpty()){
+            schedule(c,live,a,System.currentTimeMillis()+RETRY);return false;
+        }
         if(active!=null){
-            if(active.key.equals(prefix(live))&&!manual)return true; // already running: keep its progress
+            if(active.key.equals(prefix(live))&&!manual)return true;
             if(active.key.equals(prefix(live)))stopRun(active,active.key,false,0);
             else stopRun(active,active.key,true,RETRY);
         }
-        Run r=new Run(null,null,live,a);
-        active=r;
+        Run r=new Run(null,null,live,a);active=r;
         prefs(c).edit().putString(r.key+"status","正在后台播放并回传").apply();
-        try {
-            r.cancel=KeepAlivePlayback.start(c,live,a.itemId,a.minutes*60_000L,r.playedMs,
-                    new KeepAlivePlayback.Callback(){
-                        @Override public void finished(boolean ok,String detail){MAIN.post(()->finish(r,ok,detail));}
-                        @Override public void progress(long playedMs,long requiredMs){r.playedMs=playedMs;r.requiredMs=requiredMs;noteProgress(r);}
-                        @Override public void status(String detail){r.stall=detail;}
-                    });
-        }catch(RuntimeException error){
-            MAIN.post(()->finish(r,false,"后台播放器启动失败"));
-        }
+        launch(c,live,a,r);
         return true;
+    }
+    private static void launch(Context c,Server server,Config config,Run r){
+        CATALOG.execute(()->{
+            String item;
+            try{item=KeepAliveCatalog.firstOrNext(server,config);}catch(RuntimeException error){item="";}
+            final String resolved=item;
+            MAIN.post(()->{
+                if(active!=r)return;
+                if(resolved==null||resolved.isEmpty()){
+                    finish(r,false,"没有可播放的电影或单集");return;
+                }
+                r.playbackItemId=resolved;r.monthReportedMs=r.playedMs;
+                try{
+                    r.cancel=KeepAlivePlayback.start(c,server,resolved,config.minutes*60_000L,r.playedMs,
+                            new KeepAlivePlayback.Callback(){
+                                @Override public void finished(boolean ok,String detail){MAIN.post(()->finish(r,ok,detail));}
+                                @Override public void progress(long playedMs,long requiredMs){
+                                    if(active!=r)return;
+                                    r.playedMs=playedMs;r.requiredMs=requiredMs;
+                                    long delta=playedMs-r.monthReportedMs;
+                                    if(delta>0){creditMonth(r.server,delta);r.monthReportedMs=playedMs;}
+                                    noteProgress(r);
+                                }
+                                @Override public void status(String detail){r.stall=detail;}
+                            });
+                }catch(RuntimeException error){finish(r,false,"后台播放器启动失败");}
+            });
+        });
     }
     /** Writes the live line into prefs so any screen can read progress without a callback. */
     private static void noteProgress(Run r){
@@ -324,14 +430,17 @@ public final class KeepAliveJobs extends JobService {
         }
         clearCredit(live);
         a.lastSuccess=System.currentTimeMillis();
-        long when=next(a.lastSuccess,a.days,a.leadDays);
-        prefs(c).edit().putLong(r.key+"last",a.lastSuccess)
-                .putString(r.key+"status","已真实播放并回传（续期以服务器为准）")
+        a.cursorItemId=r.playbackItemId;
+        boolean monthlyDone=KeepAliveCalendar.goalReached(a.monthTotalMs,a.goalHours);
+        long when=monthlyDone?monthDue():System.currentTimeMillis()+RETRY;
+        prefs(c).edit().putLong(r.key+"last",a.lastSuccess).putString(r.key+"cursor",a.cursorItemId)
+                .putString(r.key+"status",monthlyDone?"本月观看目标已完成，等待下月":"已真实播放并回传，继续播放下一部（续期以服务器为准）")
                 .putLong(r.key+"due",when).apply();
         if(a.enabled){
             a.revision++;
             prefs(c).edit().putInt(r.key+"rev",a.revision).apply();
             schedule(c,live,a,when);
+            if(!monthlyDone)start(c,live,false);
         }
     }
     private static void reschedule(Server s,Config a,long delay,String label){
@@ -353,6 +462,8 @@ public final class KeepAliveJobs extends JobService {
         if(s==null||!prefix(s).equals(params.getExtras().getString("key","")))return false;
         Config a=config(this,s);
         if(!a.enabled||a.jobId!=params.getJobId()||a.itemId.isEmpty())return false;
+        if(KeepAliveCalendar.goalReached(a.monthTotalMs,a.goalHours)){schedule(this,s,a,monthDue());return false;}
+        if(!PLAYERS.isEmpty()){schedule(this,s,a,System.currentTimeMillis()+RETRY);return false;}
         if(a.revision!=params.getExtras().getInt("revision")){
             // Settings changed after this job was queued: run the current plan instead.
             schedule(this,s,a,a.nextDue>0?a.nextDue:System.currentTimeMillis());
@@ -364,16 +475,7 @@ public final class KeepAliveJobs extends JobService {
         }
         Run r=new Run(this,params,s,a);mine=r;active=r;
         prefs(this).edit().putString(r.key+"status","正在后台播放并回传").apply();
-        try {
-            r.cancel=KeepAlivePlayback.start(this,s,a.itemId,a.minutes*60_000L,r.playedMs,
-                    new KeepAlivePlayback.Callback(){
-                        @Override public void finished(boolean ok,String detail){MAIN.post(()->finish(r,ok,detail));}
-                        @Override public void progress(long playedMs,long requiredMs){r.playedMs=playedMs;r.requiredMs=requiredMs;noteProgress(r);}
-                        @Override public void status(String detail){r.stall=detail;}
-                    });
-        }catch(RuntimeException error){
-            MAIN.post(()->finish(r,false,"后台播放器启动失败"));
-        }
+        launch(this,s,a,r);
         return true;
     }
     @Override public boolean onStopJob(JobParameters params){

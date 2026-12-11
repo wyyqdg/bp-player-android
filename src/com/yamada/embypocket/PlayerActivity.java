@@ -99,6 +99,8 @@ public class PlayerActivity extends TvActivity implements PlaybackBackend.Listen
     private boolean positionObserved, explicitPaused, backgrounded, playbackFailed, terminalEnded;
     private boolean everPrepared;
     private int backendGeneration;
+    /** Invalidates late stream/context resolutions when the viewer has selected another episode. */
+    private int episodeSwitchGeneration,contextGeneration;
     private boolean silentAudioFallbackDone;
     /** Wall-clock of the last audio-track switch, so a decoder error right after it can be told apart. */
     private long audioSwitchAt;
@@ -157,7 +159,22 @@ public class PlayerActivity extends TvActivity implements PlaybackBackend.Listen
 
     /** How long the controls stay up after they appear. */
     private static final long CHROME_HIDE_MS = 3000L;
-    private final Runnable hideChrome = () -> setChromeVisible(false);
+    /**
+     * On a television the controls are the focus owner, not decoration over a touch surface.
+     * While the remote is inside the OSD the bar must stay up; otherwise every three seconds it
+     * would vanish under the focus ring the user is navigating.
+     */
+    private final Runnable hideChrome = () -> hideChromeTick();
+    /** Kept as a method so the field initializer never reads its own blank final. */
+    private void hideChromeTick() {
+        // While a TV viewer is inside the OSD, or in a panel opened from it, the bar stays up.
+        // Hiding it behind an open drawer also detached the focus target that close() restores.
+        if (TvUi.isTv(this) && (hasOsdFocus() || (drawer != null && drawer.isShowing()))) {
+            ui.postDelayed(this.hideChrome, 1200L);
+            return;
+        }
+        setChromeVisible(false);
+    }
     private final Runnable progressTick = new Runnable() {
         @Override public void run() {
             if (released) return;
@@ -177,6 +194,9 @@ public class PlayerActivity extends TvActivity implements PlaybackBackend.Listen
         } catch (Throwable ignored) {}
         manualPortrait=b!=null&&b.getBoolean("orientation_portrait",false);
         if(b!=null) videoLayoutMode=b.getString("video_layout_mode",videoLayoutMode);
+        // A television is a fixed landscape surface: the player exposes no portrait toggle there.
+        // Phones keep the stored manual rotation exactly as before.
+        if (TvUi.isTv(this)) manualPortrait=false;
         setRequestedOrientation(manualPortrait?android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
                 :android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -375,7 +395,8 @@ private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 
 
     /** Chapters + the next episode, taken from the item detail. */
     private void loadContext() {
-        final String sid = serverId, iid = itemId;
+        final String sid = serverId, iid = itemId, sourceId=mediaSourceId, fallbackTitle=title;
+        final int request=++contextGeneration;
         if (sid == null || iid == null || iid.isEmpty()) return;
         new Thread(() -> {
             Server s = PocketApp.store().server(sid);
@@ -406,12 +427,12 @@ private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 
             String nextId = "", nextTitle = "", prevId="",prevTitle="";
             final List<JSONObject> queue=new ArrayList<>();
             final int seasonNumber=detail.optInt("ParentIndexNumber",0);
-            final String seriesTitle=detail.optString("SeriesName",detail.optString("Name",title));
+            final String seriesTitle=detail.optString("SeriesName",detail.optString("Name",fallbackTitle));
             /* SeasonName carries the arc title ("长安"), which the danmaku mirrors use as the
                release name instead of "第3季". */
             final String seasonTitle=detail.optString("SeasonName","").trim();
             final String episodeTitle=detail.optString("Type","").equals("Episode")
-                    ? "S"+seasonNumber+":E"+index+" · "+detail.optString("Name",title) : title;
+                    ? "S"+seasonNumber+":E"+index+" · "+detail.optString("Name",fallbackTitle) : fallbackTitle;
             if ("Episode".equals(detail.optString("Type","")) && !seasonId.isEmpty()) {
                 /*
                  * 整季取全，而不是只取前 80 集。
@@ -440,7 +461,7 @@ private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 
                 // 当前集在队列中的位置：先按 Id 找，找不到再退回 IndexNumber 匹配。
                 int pos = -1;
                 for (int i = 0; i < queue.size(); i++) {
-                    if (queue.get(i).optString("Id", "").equals(itemId)) { pos = i; break; }
+                    if (queue.get(i).optString("Id", "").equals(iid)) { pos = i; break; }
                 }
                 if (pos < 0) {
                     for (int i = 0; i < queue.size(); i++) {
@@ -459,11 +480,12 @@ private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 
                 }
             }
             final String fNext = nextId, fTitle = nextTitle, fPrevious=prevId,fPreviousTitle=prevTitle;
-            final List<AudioTracks.Track> fAudio = AudioTracks.parse(detail, mediaSourceId);
-            final List<Subtitles.Track> fSubs = Subtitles.parse(detail, mediaSourceId);
+            final List<AudioTracks.Track> fAudio = AudioTracks.parse(detail, sourceId);
+            final List<Subtitles.Track> fSubs = Subtitles.parse(detail, sourceId);
             final JSONObject fDetail = detail;
             ui.post(() -> {
-                if(released||isFinishing()) return;
+                if(released||isFinishing()||request!=contextGeneration
+                        ||!TextUtils.equals(sid,serverId)||!TextUtils.equals(iid,itemId)) return;
                 audioTracks.clear();
                 audioTracks.addAll(fAudio);
                 audioTracksLoaded = true;
@@ -545,21 +567,24 @@ private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 
 
     private void playNext() {
         if (nextItemId == null || nextItemId.isEmpty()) return;
+        long previousPosition=reportPosition(),previousDuration=effectiveDuration();
         if (backend instanceof com.yamada.embypocket.play.ExoBackend
                 && ((com.yamada.embypocket.play.ExoBackend) backend).seekToAppendedNext()) {
-            adoptQueuedEpisode(nextItemId, nextItemTitle);
+            adoptQueuedEpisode(nextItemId,nextItemTitle,previousPosition,previousDuration);
             return;
         }
         switchEpisode(nextItemId, nextItemTitle);
     }
 
     /** Same bookkeeping as applyEpisode, but the player keeps running: no re-open, no buffer. */
-    private void adoptQueuedEpisode(String item, String name) {
+    private void adoptQueuedEpisode(String item,String name,long previousPosition,long previousDuration) {
+        ++episodeSwitchGeneration;
+        ++contextGeneration;
         if (playbackReport != null && !playbackReport.isStopped()) {
-            playbackReport.duration(effectiveDuration());
-            playbackReport.finish(reportPosition(), true, effectiveDuration() > 0, curVol <= 0, false);
+            playbackReport.duration(previousDuration);
+            playbackReport.finish(previousPosition,true,previousDuration>0,curVol<=0,false);
         }
-        ++backendGeneration;
+        // This is still the same Exo instance: its installed listener generation remains valid.
         itemId = item;
         title = name == null ? "" : name;
         startMs = 0;
@@ -602,15 +627,21 @@ private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 
         preloadNote = "正在准备下一集…";
         final String target = nextItemId;
         final String targetName = nextItemTitle;
+        final String sourceItem=itemId;
+        final int generation=backendGeneration;
+        final PlaybackBackend sourceBackend=backend;
         new Thread(() -> {
             Playback.Target resolved = null;
             try { resolved = Playback.resolve(account, target, ""); } catch (Throwable ignored) {}
             final String url = resolved == null || resolved.url == null ? "" : resolved.url;
-            if (url.isEmpty()) { ui.post(() -> { preloadNote = "解析不到下一集"; }); return; }
+            if (url.isEmpty()) {
+                ui.post(() -> {if(currentPreload(generation,sourceBackend,sourceItem,target))preloadNote="解析不到下一集";});
+                return;
+            }
             if (exo) {
                 ui.post(() -> {
-                    if (isFinishing() || isDestroyed() || released) return;
-                    boolean ok = ((com.yamada.embypocket.play.ExoBackend) backend)
+                    if (!currentPreload(generation,sourceBackend,sourceItem,target)) return;
+                    boolean ok = ((com.yamada.embypocket.play.ExoBackend) sourceBackend)
                             .appendNext(url, targetName);
                     preloadReady = ok;
                     preloadNote = ok ? "已排队，切集秒开" : "排队失败";
@@ -623,7 +654,7 @@ private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 
                 long written = PreloadNext.downloadHead(this, account, url,
                         PreloadNext.maxMs(this, "mpv"));
                 ui.post(() -> {
-                    if (isFinishing() || isDestroyed() || released) return;
+                    if (!currentPreload(generation,sourceBackend,sourceItem,target)) return;
                     preloadReady = written > 0;
                     preloadNote = written > 0
                             ? "已缓存 " + PreloadNext.formatSize(written)
@@ -633,6 +664,12 @@ private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 
                 });
             }
         }, "next-episode-preload").start();
+    }
+
+    private boolean currentPreload(int generation,PlaybackBackend sourceBackend,String sourceItem,String targetItem){
+        return !released&&!isFinishing()&&!isDestroyed()&&generation==backendGeneration
+                &&backend==sourceBackend&&TextUtils.equals(sourceItem,itemId)
+                &&TextUtils.equals(targetItem,nextItemId);
     }
 
     private boolean autoNext() {
@@ -764,7 +801,7 @@ private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 
         final TitleArt.Entry known = TitleArt.recall(serverId != null ? serverId : server.id, id);
         if (known != null) {
             final java.util.Map<String, String> knownHeaders = EmbyApi.headers(server, false);
-            ui.post(() -> applyTitleLogo(known.url, knownHeaders, known.width));
+            ui.post(() -> applyTitleLogo(id, known.url, knownHeaders, known.width));
             return;
         }
         new Thread(() -> {
@@ -787,16 +824,16 @@ private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 
             final java.util.Map<String, String> headers = EmbyApi.headers(server, false);
             android.util.Log.i("EP_LOGO", "logo request url=" + url
                     + " token=" + (server.token != null && !server.token.isEmpty()));
-            ui.post(() -> applyTitleLogo(url, headers, 640));
+            ui.post(() -> applyTitleLogo(id, url, headers, 640));
         }, "player-logo").start();
     }
 
     /** Shows the wordmark and hides the text title once the bitmap is in. */
-    private void applyTitleLogo(String url, java.util.Map<String, String> headers, int maxWidth) {
-        if (released || titleLogo == null || url == null || url.isEmpty()) return;
+    private void applyTitleLogo(String expectedItem, String url, java.util.Map<String, String> headers, int maxWidth) {
+        if (released || !TextUtils.equals(expectedItem,itemId) || titleLogo == null || url == null || url.isEmpty()) return;
         ImgLoader.load(url, headers, Math.max(1, maxWidth), titleLogo, new ImgLoader.Cb() {
             public void ok(android.graphics.Bitmap bitmap) {
-                if (released || titleLogo == null || titleView == null) return;
+                if (released || !TextUtils.equals(expectedItem,itemId) || titleLogo == null || titleView == null) return;
                 titleLogo.setVisibility(View.VISIBLE);
                 titleView.setVisibility(View.GONE);
             }
@@ -1123,26 +1160,65 @@ private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 
     private void layoutReferenceChrome() {
         int width=root.getWidth(),height=root.getHeight();
         if(width<=0||height<=0) return;
-        osdScale=PlayerOsdGeometry.scale(width,height)/getResources().getDisplayMetrics().density;
-        place(chromeTop,PlayerOsdGeometry.TOP);
-        place(captionView,PlayerOsdGeometry.CAPTION);
-        place(seekRow,PlayerOsdGeometry.SEEK);
-        place(transportRow,PlayerOsdGeometry.TRANSPORT);
-        place(optionsRow,PlayerOsdGeometry.OPTIONS);
-        place(leftRail,PlayerOsdGeometry.LEFT);
-        place(speedPill,PlayerOsdGeometry.SPEED);
-        place(lockChip,PlayerOsdGeometry.UNLOCK);
-        titleView.setTextSize(18f*osdScale);
-        if(titleLogo!=null&&titleLogo.getLayoutParams()!=null){titleLogo.getLayoutParams().height=Math.round(dp(38)*osdScale);titleLogo.requestLayout();}
-        captionView.setTextSize(19f*osdScale);
-        clock.setTextSize(13f*osdScale);
-        durationView.setTextSize(13f*osdScale);
-        speedPillValue.setTextSize(14f*osdScale);
+        float density=getResources().getDisplayMetrics().density;
+        boolean tv=TvUi.isTv(this);
+        if(tv) {
+            // Independent ten-foot branch: boxes and type both come from the device density,
+            // never from the phone's pixel/density scale ratio.
+            osdScale=PlayerOsdGeometry.tvScale(width,height,density);
+            placeTv(chromeTop,PlayerOsdGeometry.TOP,density);
+            placeTv(captionView,PlayerOsdGeometry.CAPTION,density);
+            placeTv(seekRow,PlayerOsdGeometry.SEEK,density);
+            placeTv(transportRow,PlayerOsdGeometry.TRANSPORT,density);
+            placeTv(optionsRow,PlayerOsdGeometry.OPTIONS,density);
+            placeTv(leftRail,PlayerOsdGeometry.LEFT,density);
+            placeTv(speedPill,PlayerOsdGeometry.SPEED,density);
+            placeTv(lockChip,PlayerOsdGeometry.UNLOCK,density);
+            titleView.setTextSize(20f);
+            if(titleLogo!=null&&titleLogo.getLayoutParams()!=null){
+                // The ten-foot top bar is a fixed 56dp plate; keep the wordmark inside it so a
+                // 1.3x scale cannot clip the logo against the bar padding.
+                titleLogo.getLayoutParams().height=Math.min(dp(40),Math.round(dp(44)*osdScale));
+                titleLogo.requestLayout();
+            }
+            captionView.setTextSize(20f);
+            clock.setTextSize(16f);
+            durationView.setTextSize(16f);
+            speedPillValue.setTextSize(15f);
+            transportRow.setPadding(dp(10),0,dp(10),0);
+            optionsRow.setPadding(dp(10),0,dp(10),0);
+        } else {
+            osdScale=PlayerOsdGeometry.scale(width,height)/density;
+            place(chromeTop,PlayerOsdGeometry.TOP);
+            place(captionView,PlayerOsdGeometry.CAPTION);
+            place(seekRow,PlayerOsdGeometry.SEEK);
+            place(transportRow,PlayerOsdGeometry.TRANSPORT);
+            place(optionsRow,PlayerOsdGeometry.OPTIONS);
+            place(leftRail,PlayerOsdGeometry.LEFT);
+            place(speedPill,PlayerOsdGeometry.SPEED);
+            place(lockChip,PlayerOsdGeometry.UNLOCK);
+            titleView.setTextSize(18f*osdScale);
+            if(titleLogo!=null&&titleLogo.getLayoutParams()!=null){titleLogo.getLayoutParams().height=Math.round(dp(38)*osdScale);titleLogo.requestLayout();}
+            captionView.setTextSize(19f*osdScale);
+            clock.setTextSize(13f*osdScale);
+            durationView.setTextSize(13f*osdScale);
+            speedPillValue.setTextSize(14f*osdScale);
+        }
         resizeIcons(chromeTop);resizeIcons(chromeBottom);resizeIcons(leftRail);
         resizeIcons(lockChip);
         // resizeIcons keeps the drawable but not the state tint, so re-assert the aspect state
         // after every geometry pass (rotation, insets, aspect change).
         updateCropIcon();
+    }
+
+    private void placeTv(View view,int kind,float density) {
+        PlayerOsdGeometry.Box box=PlayerOsdGeometry.tvBox(kind,root.getWidth(),root.getHeight(),
+                safeLeft,safeTop,safeRight,safeBottom,density);
+        FrameLayout.LayoutParams old=(FrameLayout.LayoutParams)view.getLayoutParams();
+        if(old.width==box.w&&old.height==box.h&&old.leftMargin==box.x&&old.topMargin==box.y) return;
+        FrameLayout.LayoutParams p=new FrameLayout.LayoutParams(box.w,box.h);
+        p.leftMargin=box.x;p.topMargin=box.y;
+        view.setLayoutParams(p);
     }
 
     private void resizeIcons(View view) {
@@ -1170,14 +1246,23 @@ private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 
      * copy of the player in the back stack.
      */
     private void switchEpisode(final String item, final String name) {
-        final Server s = PocketApp.store().server(serverId);
+        if(released||isFinishing()||item==null||item.isEmpty())return;
+        final int request=++episodeSwitchGeneration;
+        if(TextUtils.equals(item,itemId))return; // Choosing the current row also cancels an older request.
+        final String sid=serverId,fromItem=itemId;
+        final Server s = PocketApp.store().server(sid);
         if (s == null) return;
         toast((name == null || name.isEmpty() ? "切换剧集" : name) + " · 加载中");
+        // Keep the existing backend/report alive until a usable replacement has resolved.
         new Thread(() -> {
             Playback.Target target = null;
             try { target = Playback.resolve(s, item, ""); } catch (Throwable ignored) {}
             final Playback.Target resolved = target;
-            ui.post(() -> applyEpisode(s, item, name, resolved));
+            ui.post(() -> {
+                if(request!=episodeSwitchGeneration||!TextUtils.equals(sid,serverId)
+                        ||!TextUtils.equals(fromItem,itemId))return;
+                applyEpisode(s,item,name,resolved);
+            });
         }, "episode-switch").start();
     }
 
@@ -1186,6 +1271,8 @@ private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 
             if (!released && !isFinishing()) toast("这一集暂时取不到播放地址");
             return;
         }
+        ++contextGeneration;
+        cancelTvSeekPreview();
         // Close the previous playback report cleanly, then start a fresh one for the new item.
         if (playbackReport != null && !playbackReport.isStopped()) {
             playbackReport.duration(effectiveDuration());
@@ -1213,10 +1300,33 @@ private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 
         preloadAttempts = 0;
         preloadNote = "未触发";
         fetchedDuration = target.runtimeTicks / 10_000L;
+        // The new stream must not inherit the old episode's UI/track metadata while its context loads.
+        itemDetail = null;
+        chapterStarts.clear();
+        chapterNames.clear();
         audioTracks.clear();
         subtitleTracks.clear();
         audioTracksLoaded = false;
         subtitleTracksLoaded = false;
+        pendingAudioIndex = -1;
+        audioPicked = -1;
+        subtitlePicked = -1;
+        subtitleOff = false;
+        watchedReported = false;
+        dvSwitched = false;
+        dvFallbackDone = false;
+        silentAudioFallbackDone = false;
+        audioSwitchFallbackDone = false;
+        audioSwitchAt = 0;
+        secondaryProgress = 0;
+        lastDrawnProgress = 0;
+        smoothPositionMs = -1;
+        viewMarkPos = -1;
+        viewSegmentMs = 0;
+        if(subView!=null)subView.setText("");
+        if(titleLogo!=null)titleLogo.setVisibility(View.GONE);
+        if(titleView!=null){titleView.setText(title);titleView.setVisibility(View.VISIBLE);}
+        if(captionView!=null)captionView.setText("");
         nextItemId = "";
         nextItemTitle = "";
         previousItemId = "";
@@ -1229,6 +1339,7 @@ private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 
         newReporter();
         startBackend(core);
         loadContext();
+        loadTitleLogo();
         try { ResumeHidden.forget(this, s, item); } catch (Throwable ignored) {}
     }
 
@@ -1236,12 +1347,14 @@ private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 
         if(episodeQueue.isEmpty()) {
             toast("这部影片没有可选剧集");return;
         }
-        final String[] labels=new String[episodeQueue.size()];
+        // loadContext may replace the live queue while this drawer is open.
+        final List<JSONObject> queue=new ArrayList<>(episodeQueue);
+        final String[] labels=new String[queue.size()];
         final List<PlayerDrawer.Row> choices=new ArrayList<>();
         final Server account=EmbyApi.playbackServer(PocketApp.store().server(serverId));
         final Map<String,String> imageHeaders=account==null?null:EmbyApi.headers(account,false);
         for(int i=0;i<labels.length;i++) {
-            JSONObject it=episodeQueue.get(i);
+            JSONObject it=queue.get(i);
             labels[i]=HomePage.displayTitle(it); // Original Playback.start title is unchanged.
             String label="S"+it.optInt("ParentIndexNumber",0)+":E"+it.optInt("IndexNumber",0)
                     +" · "+it.optString("Name",labels[i]);
@@ -1251,14 +1364,9 @@ private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 
             choices.add(new PlayerDrawer.Row(label,detail,episodeImageUrl(account,it),imageHeaders,current));
         }
         drawer.showChoice("选集",choices,index -> {
-            JSONObject it=episodeQueue.get(index);
-            if(itemId.equals(it.optString("Id",""))) return;
-            Server s=PocketApp.store().server(serverId);
-            if(s==null) return;
-            JSONObject data=it.optJSONObject("UserData");
-            long ticks=data==null?0:data.optLong("PlaybackPositionTicks",0);
-            switchEpisode(it.optString("Id",""), labels[index]);
-            finish();
+            if(index<0||index>=queue.size())return;
+            JSONObject it=queue.get(index);
+            switchEpisode(it.optString("Id",""),labels[index]);
         });
     }
 
@@ -1368,6 +1476,20 @@ private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 
         configureReferenceWindow();
         root.post(this::layoutReferenceChrome);
         UiStyle.applyTree(root, "player");
+        if (TvUi.isTv(this)) {
+            // The player is a TV app before it is a phone app: D-pad focus rings, a focusable
+            // scrub bar and an initial focus on Play, all without touching the touch gestures.
+            seek.setFocusable(true);
+            seek.setFocusableInTouchMode(true);
+            seek.setOnKeyListener(this::onSeekKey);
+            // Leaving the bar cancels a live preview instead of leaving a stale thumb/target.
+            seek.setOnFocusChangeListener((v, hasFocus) -> {
+                if (!hasFocus) cancelTvSeekPreview();
+            });
+            root.postDelayed(() -> {
+                if (!released && chromeVisible && !locked && btnPlay != null) btnPlay.requestFocus();
+            }, 450L);
+        }
         ui.postDelayed(hideChrome, CHROME_HIDE_MS);
     }
 
@@ -2226,17 +2348,13 @@ private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 
         }
     }
 
-    /** Continuous, unmuted-or-muted does not matter; only real advancing playback while foreground. */
+    /** Add only sampled position advancement while this foreground playback is genuinely moving. */
     private void trackViewing(long pos){
-        if(backgrounded||actualPaused()||pos<=0){viewMarkPos=-1;return;}
+        if(backgrounded||actualPaused()||seeking||dragging||tvSeekPreview||pos<=0){viewMarkPos=-1;return;}
         if(viewMarkPos<0){viewMarkPos=pos;return;}
         long delta=pos-viewMarkPos;viewMarkPos=pos;
-        if(delta<=0||delta>10_000L){viewSegmentMs=0;return;}
-        viewSegmentMs+=delta;
-        long now=android.os.SystemClock.elapsedRealtime();
-        if(viewSegmentMs>=600_000L&&now-viewReportedAt>=60_000L&&reportingAccount!=null){
-            viewReportedAt=now;KeepAliveJobs.foregroundViewing(reportingAccount,viewSegmentMs);
-        }
+        if(delta<=0||delta>10_000L)return;
+        if(reportingAccount!=null)KeepAliveJobs.foregroundViewing(reportingAccount,delta);
     }
     private void tick() {
         if (backend == null) return;
@@ -2246,7 +2364,7 @@ private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 
             d = resumeKnownDuration();
         }
         long pos = smoothedPosition(d);
-        if (!dragging && !seeking && d > 0) {
+        if (!dragging && !seeking && !tvSeekPreview && d > 0) {
             int played = (int) Math.max(0, Math.min(1000, pos * 1000 / d));
             // Never move the thumb backwards on its own: a late/duplicated position sample
             // used to make it jump forward and back every second.
@@ -2266,7 +2384,7 @@ private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 
         maybePreloadNext(pos, d);
         trackViewing(pos);
         clampSubtitlePosition();
-        if (clock != null && !dragging && !seeking) clock.setText(fmt(pos));
+        if (clock != null && !dragging && !seeking && !tvSeekPreview) clock.setText(fmt(pos));
         if (durationView != null) durationView.setText(fmt(d));
         updateBufferHud();
         if(danmaku!=null)danmaku.wake();
@@ -2523,6 +2641,8 @@ private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 
     }
 
     private void rotate() {
+        // The phone orientation control stays; a TV has no portrait form factor to rotate into.
+        if (TvUi.isTv(this)) return;
         int o = getResources().getConfiguration().orientation;
         if (o == Configuration.ORIENTATION_LANDSCAPE) {
             setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
@@ -2676,9 +2796,18 @@ private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 
     }
 
     private void showChrome() {
+        boolean wasVisible=chromeVisible;
         setChromeVisible(true);
         ui.removeCallbacks(hideChrome);
         ui.postDelayed(hideChrome, CHROME_HIDE_MS);
+        if (TvUi.isTv(this) && chromeVisible && !locked) {
+            // First show lands on Play; pressing the key again while the OSD is already up
+            // hands the remote to the scrub bar, which is the other thing a viewer reaches for.
+            View focus=root.findFocus();
+            boolean inside=focus!=null&&(isInside(chromeTop,focus)||isInside(chromeBottom,focus));
+            View target=wasVisible?seek:btnPlay;
+            if (!inside&&target!=null) target.post(target::requestFocus);
+        }
     }
 
     private void setChromeVisible(boolean v) {
@@ -2690,6 +2819,14 @@ private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 
         if (speedPill != null) animateChromeEdge(speedPill, v && !locked, 0);
         if (lockChip != null) lockChip.setVisibility(locked ? View.VISIBLE : View.GONE);
         if (v && backend != null) setPlayIcon(backend.isPlaying());
+        if (!v) {
+            cancelTvSeekPreview();
+            // Drop focus out of the OSD so DPAD left/right seek again instead of moving an
+            // invisible focus ring the viewer can no longer see.
+            View focus=root==null?null:root.findFocus();
+            if (focus!=null&&(isInside(chromeTop,focus)||isInside(chromeBottom,focus)
+                    ||isInside(leftRail,focus)||isInside(speedPill,focus))) focus.clearFocus();
+        }
         updateHwChip();
         updateSystemBars();
         updateBufferHud();
@@ -2772,6 +2909,9 @@ private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 
     private int secondaryProgress;
     /** Last drawn playhead percentage, used to keep the thumb from jittering backwards. */
     private int lastDrawnProgress;
+    /** TV remote scrub preview: a local target, never reported until the viewer confirms. */
+    private boolean tvSeekPreview;
+    private long tvSeekTargetMs;
     /** Wall-clock driven playhead, resynced to the backend whenever it drifts. */
     private long smoothPositionMs = -1, smoothAtMs;
     private boolean smoothRunning;
@@ -2856,12 +2996,118 @@ private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 
 
     @Override
     public void onBackPressed() {
+        // A live scrub preview is the topmost state: Back drops it without seeking.
+        if (cancelTvSeekPreview()) return;
+        // Remote back unwinds in the order the viewer built the screen: panel, then chrome,
+        // then the player. Finishing with the OSD still up made a second press look ignored.
         if(drawer!=null&&drawer.close()) return;
         if (chromeVisible && !isFinishing()) {
-            finish();
+            ui.removeCallbacks(hideChrome);
+            setChromeVisible(false);
             return;
         }
         super.onBackPressed();
+    }
+
+    /** True when a view belongs to the passed chrome branch (null-safe, no identity guessing). */
+    private static boolean isInside(View root,View view) {
+        if(root==null||view==null) return false;
+        View cursor=view;
+        while(cursor!=null) {
+            if(cursor==root) return true;
+            android.view.ViewParent parent=cursor.getParent();
+            cursor=parent instanceof View?(View)parent:null;
+        }
+        return false;
+    }
+
+    /** The remote is currently navigating the on-screen controls, not the film. */
+    private boolean hasOsdFocus() {
+        if (!chromeVisible) return false;
+        View focus=root==null?null:root.findFocus();
+        return focus!=null&&(isInside(chromeTop,focus)||isInside(chromeBottom,focus)
+                ||isInside(leftRail,focus)||isInside(speedPill,focus)
+                ||isInside(lockChip,focus));
+    }
+
+    private static boolean isTvSeekKey(int keyCode) {
+        return keyCode==KeyEvent.KEYCODE_DPAD_LEFT||keyCode==KeyEvent.KEYCODE_DPAD_RIGHT
+                ||keyCode==KeyEvent.KEYCODE_DPAD_CENTER||keyCode==KeyEvent.KEYCODE_ENTER;
+    }
+
+    /**
+     * Focused scrub bar: left/right preview a ten-second step, center commits it. The bar is
+     * only focusable on TV, where there is no finger to drag the thumb with.
+     */
+    private boolean onSeekKey(View v,int keyCode,KeyEvent e) {
+        if (!isTvSeekKey(keyCode)) return false;
+        // Consume the matching UP even after a long press: SeekBar's own key handler would
+        // otherwise move the thumb a second time behind the preview/commit state.
+        if (e.getAction()==KeyEvent.ACTION_UP) return true;
+        if (e.getAction()!=KeyEvent.ACTION_DOWN) return false;
+        long duration=effectiveDuration();
+        if (duration<=0) return true;
+        if (keyCode==KeyEvent.KEYCODE_DPAD_LEFT) { previewSeek(-1,duration); return true; }
+        if (keyCode==KeyEvent.KEYCODE_DPAD_RIGHT) { previewSeek(1,duration); return true; }
+        return commitTvSeek(duration);
+    }
+
+    /**
+     * Move the TV scrub preview, not the film. The preview target is local state: tick() leaves
+     * seek/clock alone while it is live, and nothing is reported until the viewer confirms.
+     */
+    private void previewSeek(int direction,long duration) {
+        long base;
+        if (tvSeekPreview) base=tvSeekTargetMs;
+        else {
+            // reportPosition() keeps a just-committed target instead of a stale decoder sample.
+            base=reportPosition();
+            if (base<=0) base=smoothedPosition(duration);
+            if (base<0) base=0;
+            if (base>duration) base=duration;
+        }
+        long target=Math.max(0,Math.min(duration,base+direction*10000L));
+        tvSeekPreview=true;tvSeekTargetMs=target;
+        int progress=(int)Math.max(0,Math.min(1000,target*1000L/duration));
+        lastDrawnProgress=progress;
+        seek.setProgress(progress);
+        placeShin(progress);
+        clock.setText(fmt(target));
+        showHud(direction<0?"快退":"快进",fmt(target),progress/1000f);
+    }
+
+    private boolean commitTvSeek(long duration) {
+        if (!tvSeekPreview) return true; // nothing previewed: leave the bar exactly where it is
+        long target=tvSeekTargetMs;
+        tvSeekPreview=false;tvSeekTargetMs=0;
+        seekToReported(target);
+        int progress=(int)Math.max(0,Math.min(1000,target*1000L/duration));
+        seek.setProgress(progress);
+        placeShin(progress);
+        clock.setText(fmt(target));
+        showHud("已跳转",fmt(target),progress/1000f);
+        hideHudSoon();
+        return true;
+    }
+
+    /** Drop a live preview without seeking; focus loss, Back or hiding the chrome uses this. */
+    private boolean cancelTvSeekPreview() {
+        if (!tvSeekPreview) return false;
+        tvSeekPreview=false;tvSeekTargetMs=0;
+        long duration=effectiveDuration();
+        if (duration>0) {
+            long pos=reportPosition();
+            pos=Math.max(0,Math.min(duration,pos));
+            int progress=(int)Math.max(0,Math.min(1000,pos*1000L/duration));
+            lastDrawnProgress=progress;
+            seek.setProgress(progress);
+            placeShin(progress);
+            clock.setText(fmt(pos));
+        }
+        // Back, focus loss and chrome-hide all land here: the scrub HUD must not outlive
+        // the preview it described.
+        hideHudSoon();
+        return true;
     }
 
     @Override
@@ -2876,6 +3122,12 @@ private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 
                 nudge(10); return true;
             case KeyEvent.KEYCODE_MEDIA_REWIND:
                 nudge(-10); return true;
+            case KeyEvent.KEYCODE_MEDIA_NEXT:
+                if(!nextItemId.isEmpty()) playNext();
+                return true;
+            case KeyEvent.KEYCODE_MEDIA_PREVIOUS:
+                if(!previousItemId.isEmpty()) playPrevious();
+                return true;
             case KeyEvent.KEYCODE_DPAD_CENTER:
             case KeyEvent.KEYCODE_ENTER:
                 if (!chromeVisible) { showChrome(); return true; }
@@ -2903,6 +3155,7 @@ private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 
     @Override
     protected void onResume() {
         super.onResume();
+        KeepAliveJobs.playerStarted(this);
         if(Build.VERSION.SDK_INT>=26&&!isInPictureInPictureMode())wasPip=false;
         backgrounded = false;
         if(danmaku!=null)danmaku.foreground(true);
@@ -2959,6 +3212,7 @@ private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 
         if(drawer!=null) drawer.closeImmediately();
         super.onPause();
         if (Build.VERSION.SDK_INT >= 26 && isInPictureInPictureMode() && !isFinishing()) return;
+        ++episodeSwitchGeneration; // A pending choice must not replace playback after leaving this screen.
         backgrounded = true;viewSegmentMs=0;viewMarkPos=-1;
         if(danmaku!=null)danmaku.foreground(false);
         explicitPaused = true;
@@ -2968,6 +3222,7 @@ private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 
             setPlayIcon(false);
         }
         report(true);
+        KeepAliveJobs.playerStopped(this,reportingAccount);
         // Enqueue final stop BEFORE the underlying homepage resumes, not only in onDestroy.
         if (isFinishing()) stopReporting(playbackFailed);
     }
@@ -2992,13 +3247,15 @@ private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 
 
     @Override
     protected void onDestroy() {
+        ++episodeSwitchGeneration;
+        ++contextGeneration;
         if(danmaku!=null){danmaku.destroy();danmaku=null;}
         if(drawer!=null) {drawer.destroy();drawer=null;}
         stopReporting(playbackFailed);
         released = true;
         ui.removeCallbacksAndMessages(null);
         releaseBackend();
-        KeepAliveJobs.playerStopped(this);
+        KeepAliveJobs.playerStopped(this,reportingAccount);
         super.onDestroy();
     }
 

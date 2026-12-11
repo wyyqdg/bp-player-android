@@ -1,8 +1,13 @@
 out/
+out-lite/
 *.apk
 *.aab
+*.idsig
 *.jks
 *.keystore
+*.hprof
 .gradle/
 build/
+.tmp/
+.codebase-memory/
 .DS_Store

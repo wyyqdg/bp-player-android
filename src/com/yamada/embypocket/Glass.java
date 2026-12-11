@@ -1065,8 +1065,8 @@ final class Glass {
         /** Records the backdrop once per frame, before the tree is drawn. */
         private final android.view.ViewTreeObserver.OnPreDrawListener hwRecorder =
                 new android.view.ViewTreeObserver.OnPreDrawListener() {
-                    @Override public boolean onPreDraw() {
-                        if (!HW_MATERIAL_ENABLED) return true;
+                    @Override @android.annotation.TargetApi(33) public boolean onPreDraw() {
+                        if (Build.VERSION.SDK_INT < 33 || !HW_MATERIAL_ENABLED) return true;
                         if (hardware == null || scene == null || !enabled) return true;
                         if (!Panel.this.isAttachedToWindow() || !Panel.this.isShown() || Panel.this.getWidth() <= 0
                                 || Panel.this.getHeight() <= 0) return true;
@@ -1115,10 +1115,10 @@ final class Glass {
              * drawing it there is recursive node recording. Skipping leaves a transparent hole,
              * which is what the material wants to sample anyway.
              */
-            if (GlassHw.isRecording(scene)) return;
+            if (Build.VERSION.SDK_INT >= 33 && GlassHw.isRecording(scene)) return;
             surfaceBounds(surface);
-            if (enabled && HW_MATERIAL_ENABLED && hardware != null && hardware.shaderReady()
-                    && canvas.isHardwareAccelerated()) {
+            if (Build.VERSION.SDK_INT >= 33 && enabled && HW_MATERIAL_ENABLED && hardware != null
+                    && hardware.shaderReady() && canvas.isHardwareAccelerated()) {
                 try {
                     /*
                      * Clip to the rounded surface before replaying the node.
@@ -1259,6 +1259,7 @@ final class Glass {
          */
         private boolean hardwarePath(Canvas canvas) {
             if (!HW_MATERIAL_ENABLED) { hardwareTried = true; hardware = null; return false; }
+            if (Build.VERSION.SDK_INT < 33) { hardwareTried = true; hardware = null; return false; }
             if (hardwareTried) return hardware != null;
             if (scene == null || !GlassHw.supported()) {
                 hardwareTried = true;
@@ -1305,12 +1306,13 @@ final class Glass {
             if (hardware == null) return;
             ViewTreeObserver tree = getViewTreeObserver();
             if (tree.isAlive()) tree.removeOnPreDrawListener(hwRecorder);
-            hardware.release();
+            if (Build.VERSION.SDK_INT >= 33) hardware.release();
             hardware = null;
             drewOnce = false;
         }
 
         /** Push measured geometry and material, after the padded node has been recorded. */
+        @android.annotation.TargetApi(33)
         private void prepareHardwareUniforms() {
             final float density = getResources().getDisplayMetrics().density;
             opticalBounds(surface);

@@ -31,7 +31,9 @@ final class Playback {
         String liveStreamId = "";
         String playMethod = "DirectStream";
         long runtimeTicks;
-        String container = "mp4";
+        // Unknown is not MP4: synthesize a static URL only after server metadata identifies
+        // a real file. An empty/failed PlaybackInfo must keep episode switching on the old item.
+        String container = "";
         /** Set when a Series/Folder was resolved to one of its children. */
         String itemId = "";
         /** True when this file's audio cannot be decoded here (AC-3 / E-AC-3 / DTS / TrueHD). */

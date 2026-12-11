@@ -15,6 +15,7 @@ import java.io.InputStream;
 import java.util.Arrays;
 
 /** Kept separate so Android 24-32 never need to resolve RuntimeShader. */
+@android.annotation.TargetApi(33)
 final class LiquidGpu implements Glass.Painter {
     // Cache immutable AGSL text only. Each painter owns its mutable uniform state.
     private static volatile String materialSource;

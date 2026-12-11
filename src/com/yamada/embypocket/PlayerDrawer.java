@@ -107,8 +107,17 @@ final class PlayerDrawer {
     private int safeLeft,safeTop,safeRight,safeBottom;
     private int session;
     private boolean shown, closing, destroyed, pixelPending;
+    /**
+     * Effective palette of the MOUNTED drawer. The panel, title, rows, search/danmaku inputs and
+     * the danmaku switch must all read this one snapshot: re-reading Theme.get() inside a build
+     * callback handed a day/light page theme to a cinema-dark panel, i.e. dark text on dark glass.
+     * Null while no drawer is mounted, so late or nested callers fall back once, safely.
+     */
+    private Theme palette;
     /** A pre-blur is already running; captured frames in between are dropped. */
     private boolean blurBusy;
+    /** Ten-foot panel: wider rows, larger type and a D-pad focus ring on every entry. */
+    private final boolean tv;
     private final View.OnLayoutChangeListener resized=(v,l,t,r,b,ol,ot,or,ob) -> layout();
     /**
      * Optional probe for "is the picture moving". A paused or finished video behind the
@@ -150,6 +159,7 @@ final class PlayerDrawer {
 
     PlayerDrawer(FrameLayout root, FrameLayout videoBox) {
         this.root=root; this.videoBox=videoBox;
+        this.tv=TvUi.isTv(root.getContext());
         root.addOnLayoutChangeListener(resized);
     }
 
@@ -205,6 +215,10 @@ final class PlayerDrawer {
             dark.line = 0x2E626C84;
             theme = dark;
         }
+        // Freeze the palette for this mount BEFORE any row/child is built. Everything the drawer
+        // paints (panel material, heading, rows, search and danmaku controls) reads this snapshot;
+        // the live page theme is only the source the cinema-dark variant was derived from.
+        palette = theme;
         scene=new SnapshotScene(root);
         // Never root.draw(), videoBox.draw(), or sample a view containing the glass itself.
         // Alpha is consumed by the parent compositor; Glass invokes scene.draw(canvas) directly.
@@ -232,18 +246,18 @@ final class PlayerDrawer {
         panel.setOnClickListener(v -> { /* consume unused drawer space */ });
         LinearLayout content=new LinearLayout(root.getContext());
         content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(10),dp(8),dp(10),dp(10));
+        content.setPadding(dp(tv?16:10),dp(tv?12:8),dp(tv?16:10),dp(tv?14:10));
         LinearLayout heading=new LinearLayout(root.getContext());
         heading.setGravity(Gravity.CENTER_VERTICAL);
-        TextView titleView=text(title,20,theme.text,true);
+        TextView titleView=text(title,tv?24:20,theme.text,true);
         titleView.setPadding(dp(8),0,dp(6),0);
-        heading.addView(titleView,new LinearLayout.LayoutParams(0,dp(52),1f));
-        TextView close=text("×",28,theme.textDim,false);
+        heading.addView(titleView,new LinearLayout.LayoutParams(0,dp(tv?64:52),1f));
+        TextView close=text("×",tv?34:28,theme.textDim,false);
         close.setGravity(Gravity.CENTER);
         close.setContentDescription("关闭"+title);
         close.setFocusable(true);
         close.setOnClickListener(v -> close());
-        heading.addView(close,new LinearLayout.LayoutParams(dp(48),dp(48)));
+        heading.addView(close,new LinearLayout.LayoutParams(dp(tv?56:48),dp(tv?56:48)));
         content.addView(heading,new LinearLayout.LayoutParams(-1,-2));
         View line=new View(root.getContext());
         line.setBackgroundColor(theme.line);
@@ -280,6 +294,7 @@ final class PlayerDrawer {
         overlay.addView(panel,new FrameLayout.LayoutParams(1,1));
         UiStyle.protect(overlay);
         root.addView(overlay,new FrameLayout.LayoutParams(-1,-1));
+        if(tv) TvUi.decorate(overlay);
         layout();
         panel.setTranslationX(root.getWidth());
         panel.setAlpha(.7f);
@@ -317,7 +332,7 @@ final class PlayerDrawer {
         android.widget.EditText input=new android.widget.EditText(root.getContext());
         input.setText(initial==null?"":initial);
         input.setHint("剧名");input.setSingleLine(true);
-        input.setTextColor(Theme.get().text);input.setHintTextColor(Theme.get().textDim);
+        input.setTextColor(drawerPalette().text);input.setHintTextColor(drawerPalette().textDim);
         input.setPadding(dp(12),dp(8),dp(12),dp(8));
         input.setBackground(Ui.round(0x18000000,dp(12)));
         input.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
@@ -358,7 +373,7 @@ final class PlayerDrawer {
         show("弹幕","",Collections.emptyList(),null);
         if(!shown||closing||rows==null) return;
         final int token=session;
-        Theme theme=Theme.get();
+        Theme theme=drawerPalette();
         LinearLayout head=new LinearLayout(root.getContext());
         head.setOrientation(LinearLayout.HORIZONTAL);
         head.setGravity(Gravity.CENTER_VERTICAL);
@@ -482,12 +497,18 @@ final class PlayerDrawer {
         }
         View tail=new View(root.getContext());
         rows.addView(tail,new LinearLayout.LayoutParams(-1,dp(12)));
+        if(tv) {
+            // Newly added switch/action rows are outside the decorate pass that ran when the
+            // panel mounted, so make them D-pad reachable and land the remote on the switch.
+            TvUi.decorate(rows);
+            switchView.post(switchView::requestFocus);
+        }
     }
 
     /** The source list occupies choice indices from here up, keeping 0/1 for the two action rows. */
     static final int SOURCE_BASE=100;
     private View buildRow(Row data) {
-        Theme theme=Theme.get();
+        Theme theme=drawerPalette();
         LinearLayout row=new LinearLayout(root.getContext()) {
             @Override protected void onDetachedFromWindow() {
                 reset(this);
@@ -498,8 +519,8 @@ final class PlayerDrawer {
         // The 3dp accent bar and its 8dp gap used to sit here. The bar is gone, so its
         // width moves into the padding: text keeps the exact position it had before
         // instead of shifting left by 11dp on every row.
-        row.setPadding(dp(19),dp(10),dp(10),dp(10));
-        row.setMinimumHeight(dp(data.detail.isEmpty()?58:80));
+        row.setPadding(dp(tv?22:19),dp(tv?16:10),dp(tv?14:10),dp(tv?16:10));
+        row.setMinimumHeight(dp(tv?(data.detail.isEmpty()?76:104):(data.detail.isEmpty()?58:80)));
         row.setFocusable(true);
         row.setClickable(true);
         row.setCameraDistance(dp(1500));
@@ -516,8 +537,8 @@ final class PlayerDrawer {
             image.setScaleType(ImageView.ScaleType.CENTER_CROP);
             image.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             thumbnail.addView(image,new FrameLayout.LayoutParams(-1,-1));
-            LinearLayout.LayoutParams tp=new LinearLayout.LayoutParams(dp(88),dp(50));
-            tp.rightMargin=dp(10);
+            LinearLayout.LayoutParams tp=new LinearLayout.LayoutParams(dp(tv?132:88),dp(tv?74:50));
+            tp.rightMargin=dp(tv?14:10);
             row.addView(thumbnail,tp);
             // Load only mounted/near-visible rows, rather than requesting an entire season at once.
             thumbnails.add(new Thumb(row,image,missing,data));
@@ -527,13 +548,13 @@ final class PlayerDrawer {
         // The selected row keeps the same label colour as every other row. The highlight
         // lens behind it already says which one is current; tinting the text on top of that
         // made the panel look like an alert instead of a list.
-        TextView label=text(data.label,15,theme.text,data.selected);
+        TextView label=text(data.label,tv?18:15,theme.text,data.selected);
         label.setMaxLines(3);
         label.setEllipsize(android.text.TextUtils.TruncateAt.END);
         labels.addView(label,new LinearLayout.LayoutParams(-1,-2));
         if(!data.detail.isEmpty()) {
-            TextView detail=text(data.detail,12,theme.textDim,false);
-            detail.setPadding(0,dp(5),0,0);
+            TextView detail=text(data.detail,tv?14:12,theme.textDim,false);
+            detail.setPadding(0,dp(tv?6:5),0,0);
             labels.addView(detail,new LinearLayout.LayoutParams(-1,-2));
         }
         row.addView(labels,new LinearLayout.LayoutParams(0,-2,1f));
@@ -616,9 +637,25 @@ final class PlayerDrawer {
 
     private void layout() {
         if(!shown||panel==null||overlay==null) return;
-        PlayerDrawerGeometry.Box box=PlayerDrawerGeometry.box(root.getWidth(),root.getHeight(),
-                root.getResources().getDisplayMetrics().density,
-                safeLeft,safeTop,safeRight,safeBottom);
+        PlayerDrawerGeometry.Box box;
+        if(tv) {
+            // A ten-foot drawer is a reading panel, not a phone sheet: cap it in dp and keep
+            // one shared density for width, gap and row metrics.
+            int w=root.getWidth(),h=root.getHeight();
+            int left=Math.max(0,Math.min(safeLeft,Math.max(0,w-1)));
+            int right=Math.max(0,Math.min(safeRight,Math.max(0,w-left-1)));
+            int top=Math.max(0,Math.min(safeTop,Math.max(0,h-1)));
+            int bottom=Math.max(0,Math.min(safeBottom,Math.max(0,h-top-1)));
+            int availableW=Math.max(1,w-left-right),availableH=Math.max(1,h-top-bottom);
+            int gap=Math.min(dp(24),Math.min(availableW,availableH)/8);
+            int drawerW=Math.max(1,Math.min(dp(560),availableW-2*gap));
+            box=new PlayerDrawerGeometry.Box(w-right-gap-drawerW,top+gap,drawerW,
+                    Math.max(1,availableH-2*gap));
+        } else {
+            box=PlayerDrawerGeometry.box(root.getWidth(),root.getHeight(),
+                    root.getResources().getDisplayMetrics().density,
+                    safeLeft,safeTop,safeRight,safeBottom);
+        }
         FrameLayout.LayoutParams old=(FrameLayout.LayoutParams)panel.getLayoutParams();
         if(old.width!=box.width||old.height!=box.height||old.leftMargin!=box.x||old.topMargin!=box.y) {
             FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(box.width,box.height);
@@ -666,7 +703,7 @@ final class PlayerDrawer {
         blurBusy=false;
         if(overlay!=null) root.removeView(overlay);
         if(scene!=null) {scene.clear();root.removeView(scene);}
-        overlay=null;scene=null;panel=null;scroll=null;rows=null;selectedRow=null;
+        overlay=null;scene=null;panel=null;scroll=null;rows=null;selectedRow=null;palette=null;
         rowViews.clear();thumbnails.clear();
         if(priorFocus!=null&&priorFocus.isAttachedToWindow()) priorFocus.requestFocus();
         priorFocus=null;
@@ -684,6 +721,13 @@ final class PlayerDrawer {
         blurrer.shutdownNow();
         root.removeOnLayoutChangeListener(resized);
     }
+
+    /**
+     * The single colour source for the drawer: the frozen mount palette when a drawer is up,
+     * else the live theme (only reachable for calls that cannot own a panel). Never re-derive
+     * colours from Theme.get() while a drawer is mounted.
+     */
+    private Theme drawerPalette() { return palette!=null?palette:Theme.get(); }
 
     private TextView text(String value,float size,int color,boolean bold) {
         TextView v=new TextView(root.getContext());

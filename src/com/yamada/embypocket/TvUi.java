@@ -2,8 +2,6 @@ package com.yamada.embypocket;
 
 import android.app.Activity;
 import android.content.Context;
-import android.content.pm.PackageManager;
-import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
@@ -13,6 +11,7 @@ import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
 import android.view.WindowManager;
 import android.widget.EditText;
+import android.widget.ImageView;
 
 import java.util.Map;
 import java.util.WeakHashMap;
@@ -29,40 +28,16 @@ import java.util.WeakHashMap;
  */
 final class TvUi {
     private static final Map<View, Boolean> READY = new WeakHashMap<>();
-    private static final Map<View, Drawable> RINGS = new WeakHashMap<>();
-    private static Boolean cachedTv;
-
+    private static final Map<View, FocusState> RINGS = new WeakHashMap<>();
+    private static final class FocusState {
+        final Drawable original;
+        Drawable combined;
+        FocusState(Drawable original) { this.original = original; }
+    }
     private TvUi() {}
 
-    static boolean isTv(Context c) {
-        if (c == null) return false;
-        if (cachedTv != null) return cachedTv;
-        boolean tv;
-        try {
-            // The television package (.tv) is always television, whatever the device claims.
-            // Install the TV APK on a phone or a phone-shaped emulator and it must still lay
-            // itself out for a couch and a D-pad, not for a thumb. This is also what makes a
-            // plain Android 9 test box usable for verifying the TV shell.
-            String pkg = c.getPackageName();
-            if (pkg != null && pkg.endsWith(".tv")) {
-                cachedTv = true;
-                return true;
-            }
-            Configuration cfg = c.getResources().getConfiguration();
-            tv = (cfg.uiMode & Configuration.UI_MODE_TYPE_MASK) == Configuration.UI_MODE_TYPE_TELEVISION;
-            if (!tv) {
-                PackageManager pm = c.getPackageManager();
-                tv = pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
-                        || pm.hasSystemFeature("android.hardware.type.television")
-                        // AOSP boxes often ship without the Leanback feature and without touch.
-                        || !pm.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN);
-            }
-        } catch (Throwable t) {
-            tv = false;
-        }
-        cachedTv = tv;
-        return tv;
-    }
+    /** This repository publishes one Android TV product; no phone-layout detection branch. */
+    static boolean isTv(Context c) { return com.yamada.embypocket.BuildConfig.TV_ONLY; }
 
     /** Call right after setContentView in every Activity that should work on TV. */
     static void install(final Activity a) {
@@ -80,7 +55,7 @@ final class TvUi {
             @Override public void run() {
                 try {
                     decorate(root);
-                    focusFirst(root);
+                    if (root.findFocus() == null) focusFirst(root);
                 } catch (Throwable ignored) {}
             }
         }, 350);
@@ -109,20 +84,61 @@ final class TvUi {
         }
     }
 
+    /** One theme-driven capsule treatment shared by TV navigation and action controls. */
+    static void paintCapsule(View view, ImageView icon, android.widget.TextView label,
+                             boolean focused, boolean selected) {
+        if (view == null) return;
+        Context c = view.getContext();
+        Theme theme = Theme.get();
+        GradientDrawable shape = new GradientDrawable();
+        shape.setShape(GradientDrawable.RECTANGLE);
+        int shortSide=Math.min(view.getWidth(),view.getHeight());
+        float radius=shortSide>0?Math.min(Ui.dp(c,theme.pillRadius),shortSide/2f):Ui.dp(c,28);
+        shape.setCornerRadius(radius);
+        if (selected) {
+            shape.setColor(theme.accent);
+            shape.setStroke(Math.max(2, Ui.dp(c, 2)), theme.accent);
+        } else if (focused) {
+            shape.setColor(theme.card);
+            shape.setStroke(Math.max(2, Ui.dp(c, 2)), theme.accent);
+        } else {
+            shape.setColor(Ui.alpha(theme.card,.72f));
+            shape.setStroke(Math.max(1,Ui.dp(c,1)),theme.line);
+        }
+        view.setBackground(shape);
+        // accentText is a subdued label colour for tinted containers, not guaranteed to
+        // contrast against the fully filled accent used by a selected capsule.
+        int ink = selected ? UiStyle.colorContrast(theme.accent) : (focused ? theme.text : theme.textDim);
+        if (icon != null) {
+            icon.setColorFilter(ink);
+            icon.setAlpha(selected || focused ? 1f : 0.82f);
+        }
+        if (label != null) label.setTextColor(ink);
+    }
+
     private static void paintFocus(View v, boolean focused) {
         if (focused) {
-            Drawable ring = focusRing(v);
-            RINGS.put(v, ring);
-            // Foreground instead of a ViewOverlay: cards clip to their rounded outline, and an
-            // overlay ring is clipped away with them (the focus frame then becomes invisible).
-            v.setForeground(ring);
-            float scale = focusScale(v);
+            FocusState state = RINGS.get(v);
+            if (state == null || v.getForeground() != state.combined) {
+                state = new FocusState(v.getForeground());
+                RINGS.put(v, state);
+            }
+            state.combined = withRing(state.original, focusRing(v));
+            v.setForeground(state.combined);
+        } else {
+            FocusState state = RINGS.remove(v);
+            if (state != null && v.getForeground() == state.combined) v.setForeground(state.original);
+        }
+        float scale = focused ? focusScale(v) : 1f;
+        if (NavIconMotion.enabled(Theme.get().style)) {
             v.animate().scaleX(scale).scaleY(scale).setDuration(130).start();
         } else {
-            Drawable ring = RINGS.remove(v);
-            if (ring != null && v.getForeground() == ring) v.setForeground(null);
-            v.animate().scaleX(1f).scaleY(1f).setDuration(130).start();
+            v.animate().cancel();v.setScaleX(scale);v.setScaleY(scale);
         }
+    }
+
+    private static Drawable withRing(Drawable original, Drawable ring) {
+        return original == null ? ring : new android.graphics.drawable.LayerDrawable(new Drawable[]{original, ring});
     }
 
     /**
@@ -248,6 +264,29 @@ final class TvUi {
             }
         }
         return false;
+    }
+
+    /**
+     * Rebuild the rings currently on screen after the palette changed: the stroke colour is
+     * captured when a view takes focus, so a themed switch would otherwise leave the old
+     * accent outline on the focused card or button.
+     */
+    static void refreshRings(View root) {
+        if (root == null) return;
+        FocusState state = RINGS.get(root);
+        if (state != null && root.isFocused()) {
+            // A page may repaint its selected-state foreground while retaining focus.
+            if (root.getForeground() != state.combined) {
+                state = new FocusState(root.getForeground());
+                RINGS.put(root, state);
+            }
+            state.combined = withRing(state.original, focusRing(root));
+            root.setForeground(state.combined);
+        }
+        if (root instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) root;
+            for (int i = 0; i < g.getChildCount(); i++) refreshRings(g.getChildAt(i));
+        }
     }
 
     private static TvRail findRail(View v) {

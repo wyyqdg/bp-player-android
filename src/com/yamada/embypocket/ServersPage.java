@@ -73,6 +73,7 @@ final class ServersPage extends ScrollView {
     private Glass.Panel menuPanel;
     private View menuAnchor;
     private boolean released;
+    private int lastLayoutWidth=-1;
     private FrameLayout editorOverlay;
     private long statsGeneration;
     /** Long press lifts one card; dragging it past others reorders the list. */
@@ -90,17 +91,29 @@ final class ServersPage extends ScrollView {
             r -> { Thread t = new Thread(r, "server-summary"); t.setDaemon(true); return t; });
     private final View.OnLayoutChangeListener menuLayout=(v,l,t,r,b,ol,ot,or,ob)->positionMenu();
     void refreshConnections(){if(!released)render();}
+    void refreshFromPairing(){if(!released)render();}
     void refreshIcons(){for(ServerIconView icon:panelIcons)icon.refresh();}
 
     void setPageHost(PageHost host){this.pageHost=host;}
+
+    /** Restore focus to the server card that opened its line editor. */
+    void focusServer(String serverId){
+        if(!TvUi.isTv(ctx)||serverId==null||serverId.isEmpty())return;
+        post(()->{
+            if(released||!isAttachedToWindow())return;
+            View target=TvConfigUi.findByTag(this,"server.card."+serverId);
+            if(target!=null){target.requestFocus();target.post(()->{android.graphics.Rect bounds=new android.graphics.Rect();target.getDrawingRect(bounds);target.requestRectangleOnScreen(bounds,false);});}
+        });
+    }
 
     void applyStyle() {
         if(released)return;
         dismissMenu();
         setBackgroundColor(Ui.veil());
-        int pad = Math.max(Ui.dp(ctx,20), Ui.pagePad(ctx));
-        pad += LayoutConfig.sideInset(ctx, getResources().getDisplayMetrics().widthPixels);
+        int width=getWidth()>0?getWidth():getResources().getDisplayMetrics().widthPixels;
+        int pad = TvConfigUi.pagePad(ctx, width);
         if (header != null) header.setPadding(pad, Ui.gap(ctx, 16), pad, Ui.gap(ctx, 8));
+        if (summary != null) summary.setPadding(pad, 0, pad, Ui.dp(ctx, 8));
         list.setPadding(pad, Ui.gap(ctx, 6), pad, Ui.gap(ctx, 40));
         for(int i=0;i<serverPanels.size();i++){
             boolean failed=connections!=null&&connections.failed(panelIds.get(i));
@@ -113,6 +126,12 @@ final class ServersPage extends ScrollView {
         }
         for(int i=0;i<list.getChildCount();i++)if(list.getChildAt(i) instanceof EmptyStateView)((EmptyStateView)list.getChildAt(i)).applyStyle();
         UiStyle.applyTree(this, "servers");
+        if(TvUi.isTv(ctx)){TvUi.decorate(this);TvConfigUi.linkTree(this);}
+    }
+    @Override protected void onSizeChanged(int w,int h,int ow,int oh){
+        super.onSizeChanged(w,h,ow,oh);
+        // The television page is measured beside the rail; re-pad against this real width.
+        if(TvUi.isTv(ctx)&&w>0&&w!=lastLayoutWidth){lastLayoutWidth=w;applyStyle();}
     }
     @Override protected void onMeasure(int widthSpec,int heightSpec){
         super.onMeasure(widthSpec,heightSpec);
@@ -160,7 +179,7 @@ final class ServersPage extends ScrollView {
         pageTitle = title;
         title.setText("服务器");
         title.setTextColor(Ui.TEXT);
-        title.setTextSize(24);
+        title.setTextSize(TvConfigUi.textSize(ctx,24,30));
         title.setTypeface(null, Typeface.BOLD);
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f);
         tlp.leftMargin = Ui.dp(ctx, 10);
@@ -170,14 +189,21 @@ final class ServersPage extends ScrollView {
         Glass.Panel add=chromeButton(0,"添加服务器");
         addButton=add;
         add.setOnClickListener(v->editSheet(null));
-        head.addView(add,new LinearLayout.LayoutParams(Ui.dp(ctx,44),Ui.dp(ctx,44)));
+        int chrome=TvConfigUi.rowHeight(ctx,44,56);
+        if(TvConfigUi.tv(ctx)){
+            TextView pair=editorAction("扫码配对",()->LanConfigPairingActivity.open(ctx,LanConfigPairingServer.MODE_SERVER,""));
+            LinearLayout.LayoutParams pairLp=new LinearLayout.LayoutParams(Ui.dp(ctx,112),chrome);
+            pairLp.leftMargin=Ui.dp(ctx,8);head.addView(pair,pairLp);
+        }
+        LinearLayout.LayoutParams addLp=new LinearLayout.LayoutParams(chrome,chrome);
+        addLp.leftMargin=Ui.dp(ctx,8);head.addView(add,addLp);
         Glass.Panel refresh=chromeButton(1,"刷新服务器状态与媒体数量");
         refreshButton=refresh;
-        LinearLayout.LayoutParams refreshLp=new LinearLayout.LayoutParams(Ui.dp(ctx,44),Ui.dp(ctx,44));
+        LinearLayout.LayoutParams refreshLp=new LinearLayout.LayoutParams(chrome,chrome);
         refreshLp.leftMargin=Ui.dp(ctx,8);head.addView(refresh,refreshLp);
         refresh.setOnClickListener(v->refreshAll());
         UiStyle.protect(head);
-        summary = new TextView(ctx); summary.setTextSize(12); summary.setTextColor(Ui.TEXT_DIM);
+        summary = new TextView(ctx); summary.setTextSize(TvConfigUi.textSize(ctx,12,15)); summary.setTextColor(Ui.TEXT_DIM);
         int sumPad = Math.max(Ui.dp(ctx, 20), Ui.pagePad(ctx));
         summary.setPadding(sumPad, 0, sumPad, Ui.dp(ctx, 8));
         UiStyle.protect(summary); root.addView(summary,new LinearLayout.LayoutParams(-1,-2));
@@ -206,23 +232,24 @@ final class ServersPage extends ScrollView {
         if(scene!=null)shell.setBackdrop(scene.backdrop());
         TextView pill=new TextView(ctx);
         pill.setText(vaultMode?"秘密基地":"服务器");
-        pill.setTextSize(14);
+        pill.setTextSize(TvConfigUi.textSize(ctx,14,18));
         pill.setTextColor(Ui.TEXT);
         pill.setAlpha(1f);
         pill.setGravity(Gravity.CENTER);
         pill.setSingleLine(true);
         pill.setIncludeFontPadding(false);
+        int pillHeight=TvConfigUi.rowHeight(ctx,44,56);
         pill.setPadding(Ui.dp(ctx,18),0,Ui.dp(ctx,18),0);
-        shell.addView(pill,new FrameLayout.LayoutParams(-1,Ui.dp(ctx,44),Gravity.CENTER));
+        shell.addView(pill,new FrameLayout.LayoutParams(-1,pillHeight,Gravity.CENTER));
         // Reserve the width of the longest label up front, otherwise the pill is
         // measured against the short text and "秘密基地 ▾" gets clipped when shown.
         String longest = "秘密基地 ▾";
         pill.setText(longest);
         pill.measure(android.view.View.MeasureSpec.makeMeasureSpec(0,android.view.View.MeasureSpec.UNSPECIFIED),
-                android.view.View.MeasureSpec.makeMeasureSpec(Ui.dp(ctx,44),android.view.View.MeasureSpec.EXACTLY));
+                android.view.View.MeasureSpec.makeMeasureSpec(pillHeight,android.view.View.MeasureSpec.EXACTLY));
         int w=pill.getMeasuredWidth();
         pill.setText(vaultMode?"秘密基地 ▾":"服务器 ▾");
-        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(Math.max(w,Ui.dp(ctx,72))+Ui.dp(ctx,6),Ui.dp(ctx,44));
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(Math.max(w,Ui.dp(ctx,72))+Ui.dp(ctx,6),pillHeight);
         lp.rightMargin=Ui.dp(ctx,10);
         shell.setLayoutParams(lp);
         shell.setContentDescription("切换服务器 / 秘密基地");
@@ -284,7 +311,8 @@ final class ServersPage extends ScrollView {
         android.widget.EditText e=new android.widget.EditText(ctx);
         e.setHint(hint);
         e.setSingleLine(true);
-        e.setTextSize(15);
+        e.setTextSize(TvConfigUi.textSize(ctx,15,18));
+        if(TvUi.isTv(ctx))e.setMinHeight(Ui.dp(ctx,56));
         e.setTextColor(Ui.TEXT);
         e.setHintTextColor(Ui.TEXT_MUTE);
         e.setPadding(Ui.dp(ctx,14),Ui.dp(ctx,12),Ui.dp(ctx,14),Ui.dp(ctx,12));
@@ -317,8 +345,9 @@ final class ServersPage extends ScrollView {
             if(sheet[0]!=null)sheet[0].dismiss();
             launchVault();
         });
-        LinearLayout.LayoutParams bp=new LinearLayout.LayoutParams(-1,Ui.dp(ctx,46));bp.topMargin=Ui.dp(ctx,16);
+        LinearLayout.LayoutParams bp=new LinearLayout.LayoutParams(-1,TvConfigUi.rowHeight(ctx,46,56));bp.topMargin=Ui.dp(ctx,16);
         box.addView(btn,bp);
+        if(TvUi.isTv(ctx)){TvConfigUi.imeNext(first,again);TvConfigUi.imeSubmit(again,btn);}
         sheet[0]=GlassSheet.showCustom(ctx,"设置秘密基地密码","首次进入需设密码，忘记只能清空数据",box);
     }
 
@@ -339,8 +368,9 @@ final class ServersPage extends ScrollView {
             if(sheet[0]!=null)sheet[0].dismiss();
             launchVault();
         });
-        LinearLayout.LayoutParams bp=new LinearLayout.LayoutParams(-1,Ui.dp(ctx,46));bp.topMargin=Ui.dp(ctx,16);
+        LinearLayout.LayoutParams bp=new LinearLayout.LayoutParams(-1,TvConfigUi.rowHeight(ctx,46,56));bp.topMargin=Ui.dp(ctx,16);
         box.addView(btn,bp);
+        if(TvUi.isTv(ctx))TvConfigUi.imeSubmit(input,btn);
         sheet[0]=GlassSheet.showCustom(ctx,"进入秘密基地",null,box);
     }
 
@@ -351,6 +381,8 @@ final class ServersPage extends ScrollView {
 
     private void render() {
         if(released)return;
+        boolean television=TvUi.isTv(ctx);
+        String restoreTag=television?TvConfigUi.focusedTag(findFocus(),"server.card."):null;
         List<Server> servers=new ArrayList<>();
         for(Server s:store.servers()){
             boolean want = vaultMode ? s.vault : !s.vault;
@@ -381,12 +413,23 @@ final class ServersPage extends ScrollView {
             requestLayout();return;
         }
         for (Server s : servers) list.addView(row(s));
+        if(television){
+            TvConfigUi.linkTree(this);
+            if(restoreTag!=null){
+                final String tag=restoreTag;
+                post(()->{
+                    if(released||!isAttachedToWindow())return;
+                    View restored=TvConfigUi.findByTag(ServersPage.this,tag);
+                    if(restored!=null&&!restored.isFocused())restored.requestFocus();
+                });
+            }
+        }
     }
 
     private void addMeta(LinearLayout parent,String value,int color){
-        TextView text=new TextView(ctx);text.setText(value);text.setTextColor(color);text.setTextSize(11);
+        TextView text=new TextView(ctx);text.setText(value);text.setTextColor(color);text.setTextSize(TvConfigUi.textSize(ctx,11,14));
         text.setSingleLine(true);text.setEllipsize(TextUtils.TruncateAt.END);text.setIncludeFontPadding(false);
-        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=Ui.dp(ctx,5);
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=Ui.dp(ctx,TvUi.isTv(ctx)?7:5);
         parent.addView(text,lp);
     }
     private String visitText(long stamp){
@@ -438,24 +481,36 @@ final class ServersPage extends ScrollView {
         if(scene!=null)bubble.setBackdrop(scene.backdrop());
         UiStyle.protect(bubble);
         LinearLayout content=new LinearLayout(ctx);content.setGravity(Gravity.CENTER_VERTICAL);
-        content.setMinimumHeight(Ui.dp(ctx,70));
-        content.setPadding(Ui.dp(ctx,16),Ui.dp(ctx,10),Ui.dp(ctx,8),Ui.dp(ctx,10));
+        boolean television=TvUi.isTv(ctx);
+        content.setMinimumHeight(TvConfigUi.rowHeight(ctx,70,96));
+        content.setPadding(Ui.dp(ctx,television?20:16),Ui.dp(ctx,television?14:10),
+                Ui.dp(ctx,television?12:8),Ui.dp(ctx,television?14:10));
         content.setBackgroundColor(android.graphics.Color.TRANSPARENT);
+        content.setTag("server.card."+s.id);
         ServerIconView glyph=new ServerIconView(ctx);glyph.bindServer(s.id);
-        LinearLayout.LayoutParams iconLp=new LinearLayout.LayoutParams(Ui.dp(ctx,30),Ui.dp(ctx,30));
-        iconLp.rightMargin=Ui.dp(ctx,14);content.addView(glyph,iconLp);
+        int iconSize=TvConfigUi.rowHeight(ctx,30,40);
+        LinearLayout.LayoutParams iconLp=new LinearLayout.LayoutParams(iconSize,iconSize);
+        iconLp.rightMargin=Ui.dp(ctx,television?18:14);content.addView(glyph,iconLp);
         TextView name=new TextView(ctx);name.setText(ServerLabels.displayName(s));
-        name.setTextColor(failed?Ui.errorText(ctx):Ui.TEXT);name.setTextSize(15);name.setIncludeFontPadding(false);
+        name.setTextColor(failed?Ui.errorText(ctx):Ui.TEXT);name.setTextSize(TvConfigUi.textSize(ctx,15,21));name.setIncludeFontPadding(false);
         name.setTypeface(UiStyle.typeface(ctx,true));name.setMaxLines(1);name.setEllipsize(TextUtils.TruncateAt.END);
         UiStyle.role(name,"servers.title");UiStyle.applyTree(name,"servers");name.setBackground(null);
+        // Fixed couch size: the global theme pass must not shrink this row back to bodySize.
+        if(television)UiStyle.protect(name);
         LinearLayout labels = new LinearLayout(ctx); labels.setOrientation(LinearLayout.VERTICAL);
         labels.addView(name,new LinearLayout.LayoutParams(-1,-2));
         UiStyle.protect(content);
         content.addView(labels,new LinearLayout.LayoutParams(0,LayoutParams.WRAP_CONTENT,1f));
         FrameLayout more=new FrameLayout(ctx);ImageView dots=new ImageView(ctx);dots.setImageDrawable(new MoreDots(Ui.TEXT_DIM));
-        more.addView(dots,new FrameLayout.LayoutParams(Ui.dp(ctx,22),Ui.dp(ctx,22),Gravity.CENTER));
+        int dotsSize=TvConfigUi.rowHeight(ctx,22,28);
+        more.addView(dots,new FrameLayout.LayoutParams(dotsSize,dotsSize,Gravity.CENTER));
         more.setContentDescription(ServerLabels.displayName(s)+"，编辑或删除服务器");
-        more.setOnClickListener(v->{Server live=store.server(s.id);if(live!=null)serverMenu(live,more);});content.addView(more,new LinearLayout.LayoutParams(Ui.dp(ctx,44),Ui.dp(ctx,44)));
+        more.setOnClickListener(v->{Server live=store.server(s.id);if(live!=null)serverMenu(live,more);});
+        int moreSize=TvConfigUi.rowHeight(ctx,44,60);
+        content.addView(more,new LinearLayout.LayoutParams(moreSize,moreSize));
+        // One focus target per card on a television: the inner row. The glass bubble keeps
+        // no duplicate click listener, so the D-pad ring cannot land on a surface that has
+        // no independent behaviour.
         content.setOnClickListener(v->{if(!dragging)done.onOpen(s.id);});
         content.setOnTouchListener(new DragPress(content,s.id));
         bubble.addView(content,new FrameLayout.LayoutParams(-1,-2));
@@ -638,7 +693,7 @@ final class ServersPage extends ScrollView {
     private void serverMenu(final Server server,View anchor){
         if(released||!isAttachedToWindow())return;
         dismissMenu();
-        LinearLayout actionSheet=new LinearLayout(ctx);actionSheet.setOrientation(LinearLayout.VERTICAL);
+        ArrayList<View> actionRows=new ArrayList<>(8);
         final android.app.Dialog[] sheetRef=new android.app.Dialog[1];
         Runnable closeSheet=()->{if(sheetRef[0]!=null&&sheetRef[0].isShowing())sheetRef[0].dismiss();};
         String[] labels={"编辑服务器","切换线路","重新登录","修改图标","自动保号","修改密码",server.vault?"移出秘密基地":"加入秘密基地","删除服务器"};
@@ -647,11 +702,12 @@ final class ServersPage extends ScrollView {
             boolean danger=idx==labels.length-1;
             TextView item=new TextView(ctx);
             item.setText(labels[i]);
-            item.setTextSize(15f);
+            item.setTextSize(TvConfigUi.textSize(ctx,15,19));
             item.setTextColor(danger?Ui.errorText(ctx):Ui.TEXT);
             item.setTypeface(UiStyle.typeface(ctx,danger));
             item.setGravity(Gravity.CENTER_VERTICAL|Gravity.START);
-            item.setPadding(Ui.dp(ctx,16),Ui.dp(ctx,14),Ui.dp(ctx,16),Ui.dp(ctx,14));
+            if(TvUi.isTv(ctx))item.setMinHeight(Ui.dp(ctx,56));
+            item.setPadding(Ui.dp(ctx,16),Ui.dp(ctx,TvUi.isTv(ctx)?16:14),Ui.dp(ctx,16),Ui.dp(ctx,TvUi.isTv(ctx)?16:14));
             item.setBackground(new RippleDrawable(ColorStateList.valueOf(Ui.alpha(Ui.TEXT,.08f)),
                     Ui.round(Color.TRANSPARENT,Ui.dp(ctx,14)),Ui.round(Color.WHITE,Ui.dp(ctx,14))));
             item.setOnClickListener(v->{
@@ -668,15 +724,15 @@ final class ServersPage extends ScrollView {
                 } else confirmDelete(server);
             });
             UiStyle.protect(item);
-            actionSheet.addView(item,new LinearLayout.LayoutParams(-1,-2));
+            actionRows.add(item);
         }
-        sheetRef[0]=GlassSheet.showCustom(ctx,ServerLabels.displayName(server),server.url,actionSheet);
+        sheetRef[0]=GlassSheet.showCustomRows(ctx,ServerLabels.displayName(server),server.url,actionRows);
     }
     private void addMenuAction(LinearLayout parent,String title,int glyph,int color,Runnable action){
         LinearLayout row=new LinearLayout(ctx);row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(Ui.dp(ctx,12),Ui.dp(ctx,8),Ui.dp(ctx,12),Ui.dp(ctx,8));row.setMinimumHeight(Ui.dp(ctx,44));
+        row.setPadding(Ui.dp(ctx,12),Ui.dp(ctx,8),Ui.dp(ctx,12),Ui.dp(ctx,8));row.setMinimumHeight(TvConfigUi.rowHeight(ctx,44,56));
         row.addView(new MenuGlyph(ctx,glyph,color),new LinearLayout.LayoutParams(Ui.dp(ctx,20),Ui.dp(ctx,20)));
-        TextView label=new TextView(ctx);label.setText(title);label.setTextColor(color);label.setTextSize(14*Math.max(.8f,Math.min(1.35f,Theme.get().style.fontScale)));
+        TextView label=new TextView(ctx);label.setText(title);label.setTextColor(color);label.setTextSize(TvConfigUi.textSize(ctx,14,18));
         label.setTypeface(UiStyle.typeface(ctx,false));label.setIncludeFontPadding(false);label.setMaxLines(2);
         LinearLayout.LayoutParams text=new LinearLayout.LayoutParams(0,-2,1f);text.leftMargin=Ui.dp(ctx,12);row.addView(label,text);
         row.setBackground(new RippleDrawable(ColorStateList.valueOf(Ui.alpha(Ui.TEXT,.12f)),null,Ui.round(Color.WHITE,0)));
@@ -766,18 +822,26 @@ final class ServersPage extends ScrollView {
         LinearLayout fields=new LinearLayout(ctx);fields.setOrientation(1);int pad=Ui.dp(ctx,18);fields.setPadding(pad,0,pad,0);EditText old=field(fields,"当前密码","",true),next=field(fields,"新密码","",true),again=field(fields,"确认新密码","",true);
         android.app.Dialog dlg=new android.app.Dialog(ctx,Ui.alertTheme(ctx));dlg.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
         LinearLayout sheet=new LinearLayout(ctx);sheet.setOrientation(1);sheet.setPadding(pad,pad,pad,pad);sheet.setBackground(Ui.round(Ui.BG_ELEV,Ui.dp(ctx,24)));sheet.setFocusableInTouchMode(true);
-        TextView account=new TextView(ctx);account.setText(ServerLabels.displayName(server)+"  /  "+server.username);account.setTextSize(12);account.setTextColor(Theme.get().accentText);sheet.addView(account);
-        TextView head=new TextView(ctx);head.setText("修改密码");head.setTypeface(null,1);head.setTextSize(22);head.setTextColor(Ui.TEXT);head.setPadding(0,Ui.dp(ctx,5),0,Ui.dp(ctx,8));sheet.addView(head);
-        fields.setPadding(0,0,0,0);for(EditText e:new EditText[]{old,next,again}){TextView cap=new TextView(ctx);cap.setText(e.getHint());cap.setTextColor(Ui.TEXT_DIM);cap.setTextSize(12);cap.setPadding(0,Ui.dp(ctx,7),0,0);fields.addView(cap,fields.indexOfChild(e));e.setHint("请输入"+cap.getText());e.setSaveEnabled(false);}sheet.addView(fields);
-        LinearLayout buttons=new LinearLayout(ctx);buttons.setPadding(0,pad,0,0);sheet.addView(buttons);TextView cancel=new TextView(ctx),save=new TextView(ctx);for(TextView btn:new TextView[]{cancel,save}){btn.setGravity(Gravity.CENTER);btn.setTextSize(15);btn.setFocusable(true);LinearLayout.LayoutParams bl=new LinearLayout.LayoutParams(0,Ui.dp(ctx,46),1);if(btn==save)bl.leftMargin=Ui.dp(ctx,10);buttons.addView(btn,bl);}cancel.setText("取消");cancel.setTextColor(Ui.TEXT);cancel.setBackground(Ui.inputSurface(ctx));cancel.setOnClickListener(v->dlg.dismiss());save.setText("保存新密码");save.setTypeface(null,1);save.setTextColor(0xff23232c);save.setBackground(Ui.round(Ui.ACCENT,Ui.dp(ctx,16)));
-        ScrollView wrapper=new ScrollView(ctx);wrapper.addView(sheet);dlg.setContentView(wrapper);android.view.Window win=dlg.getWindow();win.setBackgroundDrawableResource(android.R.color.transparent);win.setGravity(Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL);win.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE|android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);dlg.show();win.setLayout(Math.min(Ui.dp(ctx,480),ctx.getResources().getDisplayMetrics().widthPixels-Ui.dp(ctx,24)),-2);
+        TextView account=new TextView(ctx);account.setText(ServerLabels.displayName(server)+"  /  "+server.username);account.setTextSize(TvConfigUi.textSize(ctx,12,15));account.setTextColor(Theme.get().accentText);sheet.addView(account);
+        TextView head=new TextView(ctx);head.setText("修改密码");head.setTypeface(null,1);head.setTextSize(TvConfigUi.textSize(ctx,22,28));head.setTextColor(Ui.TEXT);head.setPadding(0,Ui.dp(ctx,5),0,Ui.dp(ctx,8));sheet.addView(head);
+        fields.setPadding(0,0,0,0);for(EditText e:new EditText[]{old,next,again}){TextView cap=new TextView(ctx);cap.setText(e.getHint());cap.setTextColor(Ui.TEXT_DIM);cap.setTextSize(TvConfigUi.textSize(ctx,12,15));cap.setPadding(0,Ui.dp(ctx,7),0,0);fields.addView(cap,fields.indexOfChild(e));e.setHint("请输入"+cap.getText());e.setSaveEnabled(false);}sheet.addView(fields);
+        LinearLayout buttons=new LinearLayout(ctx);buttons.setPadding(0,pad,0,0);sheet.addView(buttons);TextView cancel=new TextView(ctx),save=new TextView(ctx);for(TextView btn:new TextView[]{cancel,save}){btn.setGravity(Gravity.CENTER);btn.setTextSize(TvConfigUi.textSize(ctx,15,18));btn.setFocusable(true);LinearLayout.LayoutParams bl=new LinearLayout.LayoutParams(0,TvConfigUi.rowHeight(ctx,46,56),1);if(btn==save)bl.leftMargin=Ui.dp(ctx,10);buttons.addView(btn,bl);}cancel.setText("取消");cancel.setTextColor(Ui.TEXT);cancel.setBackground(Ui.inputSurface(ctx));cancel.setOnClickListener(v->dlg.dismiss());save.setText("保存新密码");save.setTypeface(null,1);save.setTextColor(UiStyle.colorContrast(Ui.ACCENT));save.setBackground(Ui.round(Ui.ACCENT,Ui.dp(ctx,16)));
+        ScrollView wrapper=new ScrollView(ctx);wrapper.addView(sheet);dlg.setContentView(wrapper);android.view.Window win=dlg.getWindow();win.setBackgroundDrawableResource(android.R.color.transparent);win.setGravity(TvUi.isTv(ctx)?Gravity.CENTER:Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL);win.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE|android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);dlg.show();win.setLayout(Math.min(Ui.dp(ctx,TvUi.isTv(ctx)?640:480),ctx.getResources().getDisplayMetrics().widthPixels-Ui.dp(ctx,24)),-2);
+        if(TvUi.isTv(ctx)){
+            TvConfigUi.linkTree(sheet);
+            TvConfigUi.imeNext(old,next);
+            TvConfigUi.imeNext(next,again);
+            TvConfigUi.imeSubmit(again,save);
+            final EditText first=old;
+            first.post(()->{if(dlg.isShowing())first.requestFocus();});
+        }
         save.setOnClickListener(v->{String a=old.getText().toString(),b=next.getText().toString();if(b.isEmpty()||!b.equals(again.getText().toString())){again.setError("请输入相同的非空新密码");return;}if(!EmbyApi.base(server).startsWith("https://")){old.setError("请先切换 HTTPS 线路再修改密码");return;}v.setEnabled(false);new Thread(()->{int code=-1;java.net.HttpURLConnection con=null;try{con=(java.net.HttpURLConnection)new java.net.URL(EmbyApi.url(server,"Users/"+EmbyApi.enc(server.userId)+"/Password",null)).openConnection();con.setInstanceFollowRedirects(false);con.setRequestMethod("POST");con.setConnectTimeout(12000);con.setReadTimeout(15000);con.setDoOutput(true);for(java.util.Map.Entry<String,String> h:EmbyApi.headers(server,true).entrySet())con.setRequestProperty(h.getKey(),h.getValue());con.setRequestProperty("Content-Type","application/json");byte[] bytes=new JSONObject().put("CurrentPw",a).put("NewPw",b).toString().getBytes("UTF-8");try(java.io.OutputStream os=con.getOutputStream()){os.write(bytes);}code=con.getResponseCode();}catch(Exception ignored){}finally{if(con!=null)con.disconnect();}final int status=code;new android.os.Handler(android.os.Looper.getMainLooper()).post(()->{if(status>=200&&status<300){Server now=store.server(server.id);if(now!=null&&now.userId.equals(server.userId)&&now.passwordStored){now.password=b;store.putServer(now);}if(dlg.isShowing())dlg.dismiss();android.widget.Toast.makeText(ctx,"密码已修改",0).show();}else if(dlg.isShowing()){v.setEnabled(true);old.setError(status==401||status==403?"请检查当前密码或账号权限":"修改未获确认，请检查服务器连接");}});},"server-password").start();});
     }
     private void confirmDelete(final Server server){
         LinearLayout box=new LinearLayout(ctx);box.setOrientation(LinearLayout.VERTICAL);
         TextView msg=new TextView(ctx);
         msg.setText("将删除“"+ServerLabels.displayName(server)+"”在本机保存的连接与账号配置，不会影响 Emby 服务器上的媒体文件。");
-        msg.setTextSize(14f);msg.setTextColor(Ui.TEXT_DIM);msg.setLineSpacing(Ui.dp(ctx,3),1f);
+        msg.setTextSize(TvConfigUi.textSize(ctx,14,17));msg.setTextColor(Ui.TEXT_DIM);msg.setLineSpacing(Ui.dp(ctx,3),1f);
         box.addView(msg,new LinearLayout.LayoutParams(-1,-2));
 
         final int danger=Ui.errorText(ctx);
@@ -793,65 +857,78 @@ final class ServersPage extends ScrollView {
 
         final TextView label=new TextView(ctx);
         label.setText("长按 1.5 秒确认删除");
-        label.setTextSize(14.5f);label.setTextColor(danger);label.setTypeface(null,Typeface.BOLD);
+        label.setTextSize(TvConfigUi.textSize(ctx,14.5f,18f));label.setTextColor(danger);label.setTypeface(null,Typeface.BOLD);
         label.setGravity(Gravity.CENTER);
         holdBtn.addView(label,new FrameLayout.LayoutParams(-1,-1));
 
         final android.app.Dialog[] sheet=new android.app.Dialog[1];
         final android.animation.ValueAnimator[] anim=new android.animation.ValueAnimator[1];
         final boolean[] fired={false};
+        final Runnable[] startHold=new Runnable[1],stopHold=new Runnable[1];
+        startHold[0]=()->{
+            if(fired[0])return;
+            if(anim[0]!=null)anim[0].cancel();
+            label.setText("继续按住以删除…");
+            android.animation.ValueAnimator a=android.animation.ValueAnimator.ofInt(sweep.getLevel(),10000);
+            a.setDuration(1500L);
+            a.setInterpolator(new android.view.animation.LinearInterpolator());
+            a.addUpdateListener(val->{
+                int lvl=(Integer)val.getAnimatedValue();
+                sweep.setLevel(lvl);
+                if(lvl>4500)label.setTextColor(UiStyle.colorContrast(danger));
+                if(lvl>=10000&&!fired[0]){
+                    fired[0]=true;
+                    try{holdBtn.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);}catch(Throwable ignored){}
+                    if(sheet[0]!=null&&sheet[0].isShowing())sheet[0].dismiss();
+                    if(store.server(server.id)!=null){
+                        if(connections!=null)connections.forget(server.id);
+                        KeepAliveJobs.removed(ctx,server);
+                        store.removeServer(server.id);
+                        String remembered=store.setting("last_server_id","");
+                        List<Server> remaining=store.servers();
+                        String next=EmptyStateGeometry.remainingServer(remaining,remembered);
+                        if(!next.equals(remembered))try{store.mergeSettings(new JSONObject().put("last_server_id",next));}catch(Exception ignored){}
+                        render();applyStyle();if(done!=null)done.onRemoved();
+                    }
+                }
+            });
+            anim[0]=a;a.start();
+        };
+        stopHold[0]=()->{
+            if(fired[0])return;
+            if(anim[0]!=null)anim[0].cancel();
+            label.setText("长按 1.5 秒确认删除");
+            label.setTextColor(danger);
+            android.animation.ValueAnimator back=android.animation.ValueAnimator.ofInt(sweep.getLevel(),0);
+            back.setDuration(200L);
+            back.setInterpolator(new android.view.animation.PathInterpolator(0.23f,1f,0.32f,1f));
+            back.addUpdateListener(val->sweep.setLevel((Integer)val.getAnimatedValue()));
+            anim[0]=back;back.start();
+        };
         holdBtn.setOnTouchListener((v,e)->{
             int act=e.getActionMasked();
-            if(act==android.view.MotionEvent.ACTION_DOWN){
-                if(fired[0])return true;
-                if(anim[0]!=null)anim[0].cancel();
-                label.setText("继续按住以删除…");
-                android.animation.ValueAnimator a=android.animation.ValueAnimator.ofInt(sweep.getLevel(),10000);
-                a.setDuration(1500L);
-                a.setInterpolator(new android.view.animation.LinearInterpolator());
-                a.addUpdateListener(val->{
-                    int lvl=(Integer)val.getAnimatedValue();
-                    sweep.setLevel(lvl);
-                    if(lvl>4500)label.setTextColor(0xFFFFFFFF);
-                    if(lvl>=10000&&!fired[0]){
-                        fired[0]=true;
-                        try{holdBtn.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);}catch(Throwable ignored){}
-                        if(sheet[0]!=null&&sheet[0].isShowing())sheet[0].dismiss();
-                        if(store.server(server.id)!=null){
-                            if(connections!=null)connections.forget(server.id);
-                            KeepAliveJobs.removed(ctx,server);
-                            store.removeServer(server.id);
-                            String remembered=store.setting("last_server_id","");
-                            List<Server> remaining=store.servers();
-                            String next=EmptyStateGeometry.remainingServer(remaining,remembered);
-                            if(!next.equals(remembered))try{store.mergeSettings(new JSONObject().put("last_server_id",next));}catch(Exception ignored){}
-                            render();applyStyle();if(done!=null)done.onRemoved();
-                        }
-                    }
-                });
-                anim[0]=a;a.start();
-                return true;
-            }else if(act==android.view.MotionEvent.ACTION_UP||act==android.view.MotionEvent.ACTION_CANCEL){
-                if(fired[0])return true;
-                if(anim[0]!=null)anim[0].cancel();
-                label.setText("长按 1.5 秒确认删除");
-                label.setTextColor(danger);
-                android.animation.ValueAnimator back=android.animation.ValueAnimator.ofInt(sweep.getLevel(),0);
-                back.setDuration(200L);
-                back.setInterpolator(new android.view.animation.PathInterpolator(0.23f,1f,0.32f,1f));
-                back.addUpdateListener(val->sweep.setLevel((Integer)val.getAnimatedValue()));
-                anim[0]=back;back.start();
-                return true;
-            }
+            if(act==android.view.MotionEvent.ACTION_DOWN){startHold[0].run();return true;}
+            if(act==android.view.MotionEvent.ACTION_UP||act==android.view.MotionEvent.ACTION_CANCEL){stopHold[0].run();return true;}
             return false;
         });
+        if(TvUi.isTv(ctx)){
+            // A remote has no long finger press: hold the confirm key for the same 1.5 s.
+            TvConfigUi.focusable(holdBtn);
+            holdBtn.setContentDescription("删除服务器，按住确认键 1.5 秒");
+            holdBtn.setOnKeyListener((v,key,event)->{
+                if(key!=KeyEvent.KEYCODE_DPAD_CENTER&&key!=KeyEvent.KEYCODE_ENTER)return false;
+                if(event.getAction()==KeyEvent.ACTION_DOWN){if(event.getRepeatCount()==0)startHold[0].run();return true;}
+                if(event.getAction()==KeyEvent.ACTION_UP){stopHold[0].run();return true;}
+                return true;
+            });
+        }
 
-        LinearLayout.LayoutParams bp=new LinearLayout.LayoutParams(-1,Ui.dp(ctx,50));
+        LinearLayout.LayoutParams bp=new LinearLayout.LayoutParams(-1,TvConfigUi.rowHeight(ctx,50,64));
         bp.topMargin=Ui.dp(ctx,18);
         box.addView(holdBtn,bp);
         TextView cancel=new TextView(ctx);
-        cancel.setText("取消");cancel.setTextSize(14.5f);cancel.setTextColor(Ui.TEXT_DIM);cancel.setGravity(Gravity.CENTER);
-        cancel.setMinimumHeight(Ui.dp(ctx,46));
+        cancel.setText("取消");cancel.setTextSize(TvConfigUi.textSize(ctx,14.5f,18f));cancel.setTextColor(Ui.TEXT_DIM);cancel.setGravity(Gravity.CENTER);
+        cancel.setMinimumHeight(TvConfigUi.rowHeight(ctx,46,58));
         cancel.setBackground(Ui.round(Ui.alpha(Ui.TEXT,0.06f),Ui.dp(ctx,14)));
         cancel.setOnClickListener(v->{if(sheet[0]!=null)sheet[0].dismiss();});
         LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(-1,-2);cp.topMargin=Ui.dp(ctx,8);
@@ -908,17 +985,28 @@ final class ServersPage extends ScrollView {
         overlay.setTag(Boolean.TRUE);overlay.setTag("server.editor.fullscreen".hashCode(),Boolean.TRUE);overlay.setClickable(true);overlay.setBackgroundColor(Color.TRANSPARENT);
         UiStyle.protect(overlay);
         LinearLayout page=new LinearLayout(ctx);page.setOrientation(LinearLayout.VERTICAL);
-        int pad = Math.max(Ui.dp(ctx, 20), Ui.pagePad(ctx));
+        boolean television=TvUi.isTv(ctx);
+        int startWidth=getWidth()>0?getWidth():getResources().getDisplayMetrics().widthPixels;
+        int pad = television?TvLayout.pagePadding(ctx,startWidth):Math.max(Ui.dp(ctx, 20), Ui.pagePad(ctx));
         page.setPadding(pad, Ui.statusBar(ctx) + Ui.dp(ctx, 12), pad, Ui.dp(ctx, 32));
+        if(television){
+            overlay.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{
+                int width=r-l;
+                if(width<=0)return;
+                int actual=TvLayout.pagePadding(ctx,width);
+                if(page.getPaddingLeft()!=actual)page.setPadding(actual,page.getPaddingTop(),actual,page.getPaddingBottom());
+            });
+        }
         ScrollView scroll=new ScrollView(ctx);scroll.setFillViewport(false);scroll.setClipToPadding(false);
         scroll.addView(page,new FrameLayout.LayoutParams(-1,-2));
         overlay.addView(scroll,new FrameLayout.LayoutParams(-1,-1));
         LinearLayout heading=new LinearLayout(ctx);heading.setGravity(Gravity.CENTER_VERTICAL);
         TextView title=new TextView(ctx);title.setText(existing==null?"添加服务器":"编辑服务器");
-        title.setTextColor(Ui.TEXT);title.setTextSize(24);title.setTypeface(UiStyle.typeface(ctx,true));
+        title.setTextColor(Ui.TEXT);title.setTextSize(TvConfigUi.textSize(ctx,24,30));title.setTypeface(UiStyle.typeface(ctx,true));
         LinearLayout.LayoutParams titleLp=new LinearLayout.LayoutParams(0,-2,1);heading.addView(title,titleLp);
         Glass.Panel paste=chromeButton(3,"从剪贴板识别服务器地址");
-        heading.addView(paste,new LinearLayout.LayoutParams(Ui.dp(ctx,46),Ui.dp(ctx,46)));
+        int pasteSize=TvConfigUi.rowHeight(ctx,46,56);
+        heading.addView(paste,new LinearLayout.LayoutParams(pasteSize,pasteSize));
         page.addView(heading,new LinearLayout.LayoutParams(-1,-2));
         LinearLayout fields=editorSection(page,"连接");
         final EditText fName=field(fields,"名称（可选）",existing==null?"":existing.name,false);
@@ -1002,14 +1090,14 @@ final class ServersPage extends ScrollView {
         if(existing!=null){
             TextView lines=editorAction("线路管理  ·  "+(existing.lines.size()+1)+" 条  ›",()->{
                 close(overlay);Server live=store.server(existing.id);if(live!=null)openLines(live);
-            });LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,Ui.dp(ctx,50));lp.topMargin=Ui.dp(ctx,14);page.addView(lines,lp);
+            });LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,TvConfigUi.rowHeight(ctx,50,60));lp.topMargin=Ui.dp(ctx,14);page.addView(lines,lp);
         }
-        TextView status=new TextView(ctx);status.setTextColor(Ui.errorText(ctx));status.setTextSize(12);status.setVisibility(View.GONE);
+        TextView status=new TextView(ctx);status.setTextColor(Ui.errorText(ctx));status.setTextSize(TvConfigUi.textSize(ctx,12,15));status.setVisibility(View.GONE);
         page.addView(status,new LinearLayout.LayoutParams(-1,-2));
         TextView save=editorAction("保存并登录",null);
-        LinearLayout.LayoutParams saveLp=new LinearLayout.LayoutParams(-1,Ui.dp(ctx,54));saveLp.topMargin=Ui.dp(ctx,18);page.addView(save,saveLp);
+        LinearLayout.LayoutParams saveLp=new LinearLayout.LayoutParams(-1,TvConfigUi.rowHeight(ctx,54,64));saveLp.topMargin=Ui.dp(ctx,18);page.addView(save,saveLp);
         final TextView localSave=editorAction("仅保存到本机",null);
-        LinearLayout.LayoutParams localLp=new LinearLayout.LayoutParams(-1,Ui.dp(ctx,48));localLp.topMargin=Ui.dp(ctx,10);page.addView(localSave,localLp);
+        LinearLayout.LayoutParams localLp=new LinearLayout.LayoutParams(-1,TvConfigUi.rowHeight(ctx,48,58));localLp.topMargin=Ui.dp(ctx,10);page.addView(localSave,localLp);
         localSave.setVisibility(View.GONE);
         save.setOnClickListener(v->{
             String user=fUser.getText().toString().trim();
@@ -1103,14 +1191,31 @@ final class ServersPage extends ScrollView {
             if(scroll.getPaddingBottom()!=overlap)scroll.setPadding(0,0,0,overlap);
         });
         ViewGroupHost host=findHost();if(host==null){editorOverlay=null;return;}host.attach(overlay);
-        overlay.setFocusableInTouchMode(true);overlay.requestFocus();
+        if(television){
+            TvConfigUi.linkTree(page);
+            TvConfigUi.imeNext(fName,fUrl);
+            TvConfigUi.imeNext(fUrl,fPath);
+            TvConfigUi.imeNext(fPath,fPort);
+            TvConfigUi.imeNext(fPort,fUser);
+            TvConfigUi.imeNext(fUser,fPass);
+            TvConfigUi.imeNext(fPass,notes);
+            TvConfigUi.imeSubmit(notes,save);
+            final EditText first=fUrl;
+            first.post(()->{
+                if(released||editorOverlay!=overlay||!overlay.isAttachedToWindow())return;
+                first.requestFocus();
+            });
+        }else{
+            overlay.setFocusableInTouchMode(true);overlay.requestFocus();
+        }
         overlay.setOnKeyListener((v,key,event)->{if(key!=KeyEvent.KEYCODE_BACK)return false;if(event.getAction()==KeyEvent.ACTION_UP)close(overlay);return true;});
     }
     private Glass.Panel chromeButton(int kind,String description){
         Glass.Panel panel=new Glass.Panel(ctx);panel.setSurfaceRadius(100);panel.setClearDensity(.27f);panel.applyTheme(Theme.get());
         if(scene!=null)panel.setBackdrop(scene.backdrop());
         ImageView icon=new ImageView(ctx);icon.setImageDrawable(new ChromeGlyph(kind));icon.setColorFilter(Ui.TEXT);
-        panel.addView(icon,new FrameLayout.LayoutParams(Ui.dp(ctx,21),Ui.dp(ctx,21),Gravity.CENTER));
+        int glyph=TvConfigUi.rowHeight(ctx,21,26);
+        panel.addView(icon,new FrameLayout.LayoutParams(glyph,glyph,Gravity.CENTER));
         panel.setContentDescription(description);panel.setFocusable(true);UiStyle.protect(panel);
         return panel;
     }
@@ -1129,12 +1234,12 @@ final class ServersPage extends ScrollView {
         public int getOpacity(){return android.graphics.PixelFormat.TRANSLUCENT;}
     }
     private TextView editorAction(String text,Runnable action){
-        TextView view=new TextView(ctx);view.setText(text);view.setTextSize(14);view.setTextColor(Ui.TEXT);
-        view.setTypeface(UiStyle.typeface(ctx,true));view.setGravity(Gravity.CENTER);view.setMinHeight(Ui.dp(ctx,46));
+        TextView view=new TextView(ctx);view.setText(text);view.setTextSize(TvConfigUi.textSize(ctx,14,18));view.setTextColor(Ui.TEXT);
+        view.setTypeface(UiStyle.typeface(ctx,true));view.setGravity(Gravity.CENTER);view.setMinHeight(TvConfigUi.rowHeight(ctx,46,58));
         UiStyle.materialButton(view);UiStyle.protect(view);if(action!=null)view.setOnClickListener(v->action.run());return view;
     }
     private LinearLayout editorSection(LinearLayout parent,String label){
-        TextView heading=new TextView(ctx);heading.setText(label);heading.setTextSize(12);heading.setTextColor(Ui.ACCENT);
+        TextView heading=new TextView(ctx);heading.setText(label);heading.setTextSize(TvConfigUi.textSize(ctx,12,15));heading.setTextColor(Ui.ACCENT);
         LinearLayout.LayoutParams hp=new LinearLayout.LayoutParams(-1,-2);hp.topMargin=Ui.dp(ctx,22);hp.bottomMargin=Ui.dp(ctx,8);parent.addView(heading,hp);
         LinearLayout section=new LinearLayout(ctx);section.setOrientation(LinearLayout.VERTICAL);
         section.setPadding(Ui.dp(ctx,14),Ui.dp(ctx,6),Ui.dp(ctx,14),Ui.dp(ctx,12));
@@ -1148,8 +1253,8 @@ final class ServersPage extends ScrollView {
         parent.addView(panel,new LinearLayout.LayoutParams(-1,-2));return section;
     }
     private android.widget.Switch editorSwitch(LinearLayout parent,String label,boolean checked){
-        android.widget.Switch toggle=new android.widget.Switch(ctx);toggle.setText(label);toggle.setTextSize(13);toggle.setTextColor(Ui.TEXT);
-        toggle.setChecked(checked);toggle.setPadding(0,Ui.dp(ctx,12),0,Ui.dp(ctx,8));toggle.setMinHeight(Ui.dp(ctx,48));
+        android.widget.Switch toggle=new android.widget.Switch(ctx);toggle.setText(label);toggle.setTextSize(TvConfigUi.textSize(ctx,13,17));toggle.setTextColor(Ui.TEXT);
+        toggle.setChecked(checked);toggle.setPadding(0,Ui.dp(ctx,12),0,Ui.dp(ctx,8));toggle.setMinHeight(TvConfigUi.rowHeight(ctx,48,60));
         toggle.setThumbTintList(ColorStateList.valueOf(Ui.TEXT));
         toggle.setTrackTintList(new ColorStateList(new int[][]{new int[]{android.R.attr.state_checked},new int[]{}},new int[]{Ui.ACCENT,Ui.LINE}));
         parent.addView(toggle,new LinearLayout.LayoutParams(-1,-2));return toggle;
@@ -1167,11 +1272,12 @@ final class ServersPage extends ScrollView {
         e.setText(value);
         e.setHintTextColor(Ui.TEXT_MUTE);
         e.setTextColor(Ui.TEXT);
-        e.setTextSize(13.5f);
+        TvConfigUi.field(e,13.5f,18f);
         UiStyle.role(e, "servers.input");
         e.setSingleLine(true);
         e.setBackground(Ui.inputSurface(ctx));
-        e.setPadding(Ui.dp(ctx, 12), Ui.dp(ctx, 11), Ui.dp(ctx, 12), Ui.dp(ctx, 11));
+        int vPad=TvUi.isTv(ctx)?14:11;
+        e.setPadding(Ui.dp(ctx, 12), Ui.dp(ctx, vPad), Ui.dp(ctx, 12), Ui.dp(ctx, vPad));
         if (password) e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);

@@ -28,9 +28,8 @@ public class PocketApp extends Application {
             @Override public void onActivityCreated(android.app.Activity activity, android.os.Bundle state) {
                 activity.getWindow().getDecorView().post(() -> { UiStyle.observe(activity); TvUi.install(activity); });
             }
-            @Override public void onActivityResumed(android.app.Activity activity) {
-                UiStyle.observe(activity);
-                UiStyle.refreshAll();
+            @Override public void onActivityResumed(android.app.Activity activity){
+                UiStyle.refreshActivityIfNeeded(activity);
             }
             @Override public void onActivityStarted(android.app.Activity activity) { KeepAliveJobs.appStarted(); }
             @Override public void onActivityPaused(android.app.Activity activity) {}

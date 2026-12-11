@@ -23,12 +23,11 @@ final class LumenSwitch extends View {
     private boolean day, dragging;
     private int pointer=-1;
     private float p, downX, downY, origin, scale;
-    private ValueAnimator settle; interface Phase{void set(float value);} Phase phase;
-    private void progress(float value){p=value;if(phase!=null)phase.set(p);invalidate();}
-    private boolean stored;
+    private ValueAnimator settle;
+    private void progress(float value){p=value;invalidate();}
 
     LumenSwitch(Context ctx, boolean day, float from, Change listener) {
-        super(ctx); this.day=day;this.stored=day; this.listener=listener; p=Float.isNaN(from)?target():from;
+        super(ctx); this.day=day; this.listener=listener; p=Float.isNaN(from)?target():from;
         slop=ViewConfiguration.get(ctx).getScaledTouchSlop();
         setClickable(true);setFocusable(true);setContentDescription("亮色模式");
         setLayerType(LAYER_TYPE_SOFTWARE,null); // Mask filters only on this small control.
@@ -90,15 +89,22 @@ final class LumenSwitch extends View {
     }
     private void stop(){if(settle!=null){settle.removeAllListeners();settle.cancel();settle=null;}}
     private void snap(){
-        stop();float v=target();if(p==v){finishChoice();return;}
+        stop();float v=target();if(p==v)return;
         settle=ValueAnimator.ofFloat(p,v);settle.setDuration(Math.round(510*Math.max(.22f,Math.abs(v-p))));
         settle.setInterpolator(u->u*u*(3-2*u));
-        settle.addUpdateListener(a->{progress((float)a.getAnimatedValue());});settle.addListener(new android.animation.AnimatorListenerAdapter(){public void onAnimationEnd(android.animation.Animator a){settle=null;finishChoice();}});settle.start();
+        settle.addUpdateListener(a->{progress((float)a.getAnimatedValue());});
+        settle.addListener(new android.animation.AnimatorListenerAdapter(){public void onAnimationEnd(android.animation.Animator a){settle=null;}});
+        settle.start();
     }
-    private void finishChoice(){if(day!=stored){stored=day;listener.commit(day,p);}}
+    void syncTheme(boolean value){
+        if(day==value)return;
+        day=value;snap();
+    }
     private void choose(boolean next){
         if(next==day){snap();return;}
-        day=next;snap();
+        // Commit one global palette immediately; only this retained control animates.
+        stop();day=next;float from=p;listener.commit(day,from);
+        if(isAttachedToWindow())snap();
     }
     @Override public boolean performClick(){super.performClick();choose(!day);return true;}
     @Override public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo info){

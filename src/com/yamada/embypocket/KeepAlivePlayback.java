@@ -116,8 +116,10 @@ final class KeepAlivePlayback {
                 player.setWakeMode(C.WAKE_MODE_LOCAL);
                 player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon()
                         .setTrackTypeDisabled(C.TRACK_TYPE_TEXT,true)
-                        .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO,!video)
-                        .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO,video?false:true)
+                        // true means disabled: the first pass is video-only; on fallback the
+                        // video track is disabled and audio remains eligible for real clock progress.
+                        .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO,video)
+                        .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO,!video)
                         .setMaxVideoSize(1280,720)
                         .build());
                 if(video){
@@ -147,6 +149,7 @@ final class KeepAlivePlayback {
             }
         }
         /** Isolated so Android 6 never verifies the API 29 overload or HardwareBuffer. */
+        @android.annotation.TargetApi(29)
         private static final class Sink29 {
             static ImageReader create(){
                 return ImageReader.newInstance(1280,720,ImageFormat.PRIVATE,3,

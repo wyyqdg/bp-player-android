@@ -1,100 +1,64 @@
-# BP PLAYER · Android TV / Android 6.0 适配说明
+# BP PLAYER Android TV 适配分支
 
-本分支基于 `Main8986/bp-player-android`，一次源码出两个包：
+本分支只维护和交付 Android TV 版：`com.YellowGoose.BaiPiao.tv`。上游固定为 `Main8986/bp-player-android` 提交 `aad17829fae486ee3c3c8b576876b77c44c184d7`，用于源码对照与查错，不再承诺手机构建与上游一致。手机源码仅作为历史对照，当前仓库不提供 phone flavor，Actions 仅构建 TV。
 
-| 包名 | 用途 | 与上游的关系 |
-| --- | --- | --- |
-| `com.YellowGoose.BaiPiao` | 手机版 | 界面与行为保持上游原样，所有电视分支都由 `TvUi.isTv()` 挡住 |
-| `com.YellowGoose.BaiPiao.tv` | 电视版 | 独立电视界面（左侧导航栏 + 焦点层），可与手机版同时安装 |
+## 构建
 
-最低系统：**Android 6.0（API 23）**，编译 SDK 34。
-
----
-
-## 一、构建
-
-工具链：JDK 17 + Gradle 9.6.0（wrapper）+ AGP 9.5.3 + build-tools 36.0.0。
+JDK 17、Gradle 9.6.0 wrapper、AGP 9.5.3、compile/target SDK 34、build-tools 36.0.0，TV minSdk 23。
 
 ```bash
 export JAVA_HOME=/path/to/jdk-17
 export ANDROID_HOME=/path/to/android-sdk
-export KS=/path/to/keystore/bp.jks KS_PASS='******' KS_ALIAS=bp
-
-./gradlew :app:assemblePhoneRelease :app:assembleTvRelease
+export KS=/path/to/bp.jks KS_PASS='...' KS_ALIAS=bp
+./gradlew :app:assembleTvRelease
 ```
 
-产物：
+产物为 `app/build/outputs/apk/tv/release/app-tv-release.apk`。签名从 `KS`、`KS_PASS`、`KS_ALIAS`、`KS_KEY_PASS` 环境变量读取。GitHub Actions 使用仓库 Secrets `KS_BASE64`、`KS_PASS`、`KS_ALIAS`；未配时生成一次性测试签名，同一安装的后续更新应使用固定密钥。
 
-- `app/build/outputs/apk/phone/release/app-phone-release.apk`
-- `app/build/outputs/apk/tv/release/app-tv-release.apk`
+版本名增加 `-tv-ui1` 用于区分此次 UI 测试包。代码尚未推送时，本地构建结果不代表 Actions 已运行。
 
-签名从环境变量读取（`KS` / `KS_PASS` / `KS_ALIAS` / `KS_KEY_PASS`），未设置时回落到 `keystore/bp.jks`。
+## 已实现的基础层
 
-### GitHub Actions
+- TV Activity 显式横屏并保留设备真实 density、系统字体比例，不再用强制 240dpi / 1.25 倍字体放大手机布局。
+- `TvRail` 为深色悬浮圆角顶栏，固定顺序：**切换服务器、首页、观看、搜索、服务器、设置**。保留中文名称、横向胶囊选中态及独立遥控焦点描边；日夜/主题变更同时刷新导航样式。
+- 首页按固定上游的 Suggestions 与缓存数据呈现图片 Hero：续播存在时，以续播条目驱动大图与下方续播卡；没有续播时使用服务器 Suggestions。焦点左右选卡会联动大图/文案，确认可进对应详情。复用上游 Backdrop/Parent artwork、标题/简介/渐变层做法；Hero 只请求服务器图片，不接预告解析、WebView、自动视频预热或内置媒体。下方首页内容继续使用全宽安全区。
+- 卡片比例按电视参考图调整：一排三张真实 16:9 片卡＋第四格同宽“查看全部”，封面中置圆形播放标，焦点白描边仅围封面，图下保留标题和集数。更多续播保留在“观看”的续播列表；一/两条数据时不造假卡、第四格位置不变。1080p 实测四格宽 441px/封面高248px/间距18px；720p 为282px/159px/18px。大图高度随窗口46%–54%调整，媒体库标题紧接横卡出现在首屏。
+- 设置主页保持**单列纵向列表**，不使用双栏分类卡。子页提供可见返回入口、稳定焦点标记和滚动恢复；日夜及四种主题继续保留。
+- `GlassSheet` 在 TV 上居中、限制到可用窗口，选择框首焦点落在已选项，关闭返回触发控件。
+- 通用焦点描边叠加原 foreground，失焦时恢复它；尊重控件已有的焦点监听器。
+- 与参考布局对齐的首页大幅面图片 Hero 延伸至重叠的媒体卡片行之后；首屏下沿只露出“媒体库”标题。
+- TV 播放设置不显示仅手机货架使用的“继续观看动效 / 媒体库动效”选项，避免控制值已写入但 TV 界面不变。
 
-`.github/workflows/android.yml` 在 push / PR / 手动触发时构建两个包并上传 artifact，打 `v*` tag 时自动挂到 Release。
+## 本轮变更和验证
 
-需要的仓库 Secrets（不配也能出包，但会用一次性签名密钥）：
+- 首页大图与下方选片卡联动。频道切换、异步刷新与主题重排保留当前条目；无续播时从服务器 Suggestions 回退。
+- 首页续播、媒体库和海报卡收紧图片/留白，保留电视端标题字号与焦点描边；Hero 文案保留标题/元数据/简介/详情按钮。
+- 主题日夜和风格选择统一进入 `ThemeUiDispatcher`；更新保留的页面、受保护组件及观察树，不再将首页置空等待重建。
+- 服务器快切宽度为 232dp，标题处 MENU 可选移动/恢复默认；方向键移动、确认保存、返回取消。服务器行 MENU 继续显示主线及全部备用线，返回恢复原服务器焦点。
+- 修复详情数据到达后替换视图未获布局的问题；在实际 API28 运行中，剧情、播放和片源控件已保持可见。
+- 播放器异步选集保留当前 Activity，忽略迟到请求；修正未知容器默认 MP4 导致无源条目替换旧集的问题。隔离合成 AVC 640×360 动画在 API28 运行：**28 项通过**，初始出帧、真实队列选集、坏解析保持旧集/同后端、最新选择获胜、最终新后端帧数 64→76/时间 2575→3070ms、音轨和字幕亮色 24sp 标题，以及播放器测试配置恢复。该探针用反射和真实队列点击执行，不代替全部遥控播放操作。
+- 当前 API28 模拟器参考卡片版：1080p 四格等宽/16:9/边界焦点/选卡联动/“查看全部”跳转 **15 项通过**；720p 的四格/标题集数完整可见、媒体库下一行、六入口 **10 项通过**。此前图片版导航/搜索/线路/详情返回19项、配对生命周期7项、720p扫码布局9项另存历史证据；不混称为本轮新增测试。各窗口回归后均恢复1920×1080、280dpi。
+- 三类配对（服务器、弹幕源、备用线路）各 **14 项协议检查通过**，均完成成功提交、电视回显和返回页面；这些 HTTP 测试通过 ADB 转发执行，临时配置已清理。
+- 四种主题（液态玻璃、磨砂玻璃、莫奈、影院暗室）逐一通过日/夜组合 **8/8**；恢复到测试起始主题与日夜状态。
+- 音频/字幕记忆开关、清空记录、弹幕开关/记忆、三种繁简选项与四条外观滑杆在独立测试包逐项触发；媒体源列表增删测、API 探测也用独立存储验证。
+- 用户给出的弹幕源在模拟器和宿主侧均验证：App 内探测为“可达”，全部测试为 `OK`；搜索 API 返回合法 `animes/episodes`，评论 API 返回 `p/m` 格式。播放器按片名/集数识别出“笨蛋测验召唤兽2 S1E1”候选；在匹配列表中手动选择后，成功加载并渲染 **9,233 条弹幕**。本轮自动搜索进入了“正在加载弹幕”阶段，未观察到无操作时的完成状态，因此自动选择后评论载入闭环还留待复测。另修复 AAPT 将 `.txt.gz` 资产解压并去掉后缀后导致 OpenCC 加载失败的问题，并增加集切换时清除上一集弹幕。
+- KeepAlive 对独立 `audit.tv` 合成服务器执行成功实播：使用 H.264 85 秒测试媒体，设为实际播放 1 分钟后后台静音播放推进并获得 Started、5 次 Progress、Stopped 成功回传；界面状态显示“已真实播放并回传”。短片失败路径、计划关闭已测试。音轨策略按 `setTrackTypeDisabled(true)=disabled` 修正为首轮只启用视频轨，重试只启用音频轨；设备不支持视频轨时的音频回退尚未单独实测。
+- 设置子页点击和部分选项已测；服务器菜单主要入口、线路/扫码协议已有合成协议验证。外部依赖项（DocumentsUI 文件提供程序、Trakt OAuth、真实 WebDAV、真实设备 LAN、API23/真实 4K/HDR）只测入口/静态合同，仍需相应系统或服务环境。
+- 宿主侧弹层几何/位置往返 **4382 项通过**，播放器 OSD 几何 **297 项通过**；这些是布局合同，不代替视频解码测试。
 
-| Secret | 内容 |
-| --- | --- |
-| `KS_BASE64` | `base64 -w0 keystore/bp.jks` |
-| `KS_PASS` | keystore 密码 |
-| `KS_ALIAS` | 别名，默认 `bp` |
+运行证据位于工作区的 `shots/`。无障碍树每次使用独立远端文件名；抓取失败明确报错，旧 XML 不会充当新证据。
 
----
+## 上游与修改版索引
 
-## 二、API 23 兼容
+- `bp-player-upstream` 指向完整固定提交快照。234 个文件已校验 Git blob SHA-1、SHA-256 和大小；索引按设计排除 assets/二进制，它们仍在快照里。
+- `bp-player-tv` 指向当前适配源码；修改一批后刷新，再检查具体文件的覆盖与 freshness。
 
-不是改个 `minSdk` 数字：Java 8+ 的库 API 通过 `coreLibraryDesugaring`（`desugar_jdk_libs 2.1.5`）落地，应用代码里 API 24+ 的调用逐处替换：
+先图查询定位，再核对当前源码。历史图、源码差异和运行截图是不同证据，不把旧图行号或推测调用当作当前运行结果。
 
-| 文件 | 原写法 | 改为 |
-| --- | --- | --- |
-| `StreamProxy.java` | `keySet().stream().noneMatch(...)` | 普通 for 循环 |
-| `YouTubeStream.java` | `java.util.List.of()` | `Collections.emptyList()` |
-| `DanmakuTimeline.java` | `List.sort(...)` | `Collections.sort(...)` |
-| `DetailActivity.java` | `List.sort(...)` | `Collections.sort(...)` |
-| `License.java` | `java.util.Base64`（API 26） | `android.util.Base64` |
+## Android 6 与 4K 验收边界
 
-`TvUi` 里读圆角用了 `GradientDrawable.getCornerRadius()`（API 24），在 23 上走反射兜底；通知渠道、RenderEffect/AGSL、ImageDecoder 原本就有 `SDK_INT` 判断。
+TV APK 的 minSdk 为 23，继续使用 coreLibraryDesugaring 和按版本检查的框架调用。`ci/api23check.py` 已修复为直接读取全部 DEX 的静态符号清单，缺输入、坏格式、零引用会报错；高版本符号只记为候选，脚本不分析每个调用点的 guard。参考卡片 APK 实际扫描 4 个 DEX、145561 个方法/字段条目；754 个高版本候选和 330 个 Java 高版本候选仍需结合可达路径判断。编译/API28 运行不等于 API23 实机验收。
 
-**残留风险（第三方 jar，不是应用代码）**：NewPipe extractor 内部仍引用 `java.util.Base64`，只有走 YouTube 预告片解析时才会碰到，Android 6/7 上该功能可能失败；Emby 播放不受影响。
+`VideoCaps` 已去掉用 UI 显示分辨率限制解码输入的逻辑。保留 MediaCodec 逐 codec 的 `isSizeSupported`、4K/4096 候选、未知时 1080p 回落；返回的尺寸数组采用防御性拷贝。1080p 面板 + 4K 解码器的宿主 stub 合同 11 项、未知设备回落 2 项通过；这证明上报逻辑，没有宣称某台设备已经成功解码 4K。
 
----
-
-## 三、电视界面
-
-不是把手机界面放大，而是重画的一套：
-
-- **左侧 196dp 导航栏**（`TvRail`）：切换服务器 / 首页 / 观看 / 服务器 / 设置 / 搜索，选中项为强调色胶囊，遥控器上下移动，右侧内容区独立滚动。
-- **切换服务器**：导航栏顶部就是服务器按钮，按下在按钮正下方弹出下拉面板（`ServerSwitcherGeometry.boundsBelow`），行样式与手机版一致，选中即切换并收起，焦点回到按钮。面板会做焦点陷阱，方向键不会漏到下面的导航项。
-- **焦点层**（`TvUi`）：描边圆角跟随控件自身圆角（胶囊按钮就是胶囊描边，卡片就是卡片圆角），填充色为强调色时自动换成高对比描边；缩放 1.02（宽控件）/ 1.06（小控件），按下 0.97 回弹。
-- **首页**：hero 大图 + 继续观看 / 分类行（`HomePage.linkRows`），内容宽度按电视 1100dp 排版。
-- **网格**：电视 3–6 列（`LayoutConfig`），手机保持原样（最多 8 列）。
-- **返回键**：首页再按一次返回退出，2 秒内有效。
-- **密度**：`TvActivity` 固定 240dpi、字体缩放 ≥1.25，远坐也看得清。
-
-播放器沿用原有遥控按键：左右 ±10 秒、上下音量、OK 呼出控制条、媒体键播放/暂停。
-
----
-
-## 四、4K
-
-`VideoCaps` 不再相信 `MediaCodecInfo` 自报的上限（很多软解会谎报 4096×4096），改为逐档 `isSizeSupported` 探测，并在电视上按面板尺寸收敛：
-
-- **4K 面板**：上限 4096×2160，4K 片源直接原画直连播放（不转码，不降分辨率）。
-- **1080p 面板**：上限 1920×1080，4K 片源先请求服务器转码（`PlaybackInfo` 的 `CodecProfiles`，失败再用“隐藏该编码”的第二次请求换 `TranscodingUrl`）。
-- 服务器明确不给转码时，不再硬播一个必然黑屏的地址，而是提示「该片源分辨率超出本机解码能力，服务器未提供转码；请在详情页选择其他版本」。
-
-实测（1920×1080 模拟器 + OkEmby 服务器）：1080p 片源正常直连播放；4K HEVC 片源被识别为超限，服务器不提供转码（该账号无 remux 权限，且服务端忽略设备 profile），提示语正确弹出。把模拟器改成 3840×2160 后，同一片源判定为不超限、走原画直连。
-
----
-
-## 五、还没做的
-
-- 搜索页软键盘/九宫格输入优化（现在能用遥控器方向键选字，但不是 TV 专用输入法）
-- 播放器 OSD 大屏化（进度条、按钮仍按手机尺寸）
-- 详情页排版（版本/音轨选择行、演职员表仍偏手机）
-- 设置页开关、Vault 页的电视版排版
-- 剧集“下一集”卡片、播放结束后的推荐
-- 真机验收：手头只有模拟器，焦点顺序与 4K 解码需要在真实电视/盒子上过一遍
+现场为 API28、1920×1080 LDPlayer。API23 真机、真实 4K/HDR 解码以及手机直接扫描实际局域网二维码，保留为设备端验收项。

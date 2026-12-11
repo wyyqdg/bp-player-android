@@ -86,9 +86,13 @@ final class HillsBackup {
     /** One server in the shape Hills writes: password plus the whole login response. */
     private static JSONObject toHills(Server s, int order) throws Exception {
         JSONObject o = new JSONObject();
-        o.put("id", Math.abs(s.id == null ? order + 1 : s.id.hashCode() % 100000));
+        // Hills only accepts a numeric id; use the export ordinal so Java hash collisions
+        // cannot collapse two distinct source accounts during a restore.
+        o.put("id", order + 1);
         o.put("displayName", s.name == null ? "" : s.name);
         o.put("serverName", s.name == null ? "" : s.name);
+        // The importer restores serverRoutingList URLs but does not read Hills'
+        // selectedServerRoutingId. Put the selected effective root in serverUrl.
         o.put("serverUrl", s.root());
         o.put("username", s.username == null ? "" : s.username);
         o.put("password", s.password == null ? "" : s.password);
@@ -108,16 +112,41 @@ final class HillsBackup {
         o.put("enableFailover", false);
         o.put("selectedServerRoutingId", "");
         JSONArray routes = new JSONArray();
+        if (s.activeLineId != null && !s.activeLineId.isEmpty()) {
+            JSONObject primary = new JSONObject();
+            primary.put("id", "route-primary-" + order);
+            primary.put("name", "主线路");
+            primary.put("url", routeRoot(s, null));
+            routes.put(primary);
+        }
         if (s.lines != null) for (Server.Line line : s.lines) {
             if (line == null || line.url == null || line.url.isEmpty()) continue;
             JSONObject r = new JSONObject();
             r.put("id", "route-" + Math.abs(line.url.hashCode() % 100000));
             r.put("name", line.name == null ? "" : line.name);
-            r.put("url", line.url);
+            // Hills has a single URL per route; combine the line's own path semantics.
+            r.put("url", routeRoot(s, line));
             routes.put(r);
         }
         o.put("serverRoutingList", routes);
         return o;
+    }
+
+    private static String routeRoot(Server server, Server.Line line) {
+        String url = line == null ? (server.url == null ? "" : server.url.trim())
+                : (line.url == null ? "" : line.url.trim());
+        while (url.endsWith("/")) url = url.substring(0, url.length() - 1);
+        String path = line == null ? (server.path == null ? "" : server.path.trim())
+                : (line.path == null ? "" : line.path.trim());
+        if (line != null && line.reverseProxy) {
+            while (path.startsWith("/")) path = path.substring(1);
+            while (path.endsWith("/")) path = path.substring(0, path.length() - 1);
+        } else if (line != null && path.isEmpty()) {
+            path = server.path == null ? "" : server.path.trim();
+            while (path.startsWith("/")) path = path.substring(1);
+            while (path.endsWith("/")) path = path.substring(0, path.length() - 1);
+        }
+        return path.isEmpty() ? url : url + "/" + path;
     }
 
     /** Same AES-256-CBC the file uses, base64 as Hills writes it. */

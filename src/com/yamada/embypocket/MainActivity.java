@@ -31,7 +31,7 @@ import java.util.List;
  * rebuild on entry - they are cheap and always want fresh data.
  */
 public class MainActivity extends TvActivity
-        implements HomePage.Host, ServersPage.ViewGroupHost, WatchPage.Host {
+        implements HomePage.Host, ServersPage.ViewGroupHost, WatchPage.Host, ThemeUiDispatcher.Target {
 
     static final String TAB_HOME    = "home";
     static final String TAB_FAV     = "fav";
@@ -52,10 +52,14 @@ public class MainActivity extends TvActivity
     private NavChromeGeometry navGeometry;
     private ValueAnimator navTransition;
     private SearchPanel searchPanel;
+    private View searchReturnFocus;
+    private String searchReturnKey;
     private int searchImeBottomPx, searchNavInsetPx;
     private ServerConnections connections;
     private ServerLinesPage linesPage;
     private ServersPage serversPage;
+    private boolean linesReturnToSwitcher;
+    private String linesReturnServerId="";
     private long lastProbeAt;
     private HomePage home;
     private WatchPage watch;
@@ -82,11 +86,7 @@ public class MainActivity extends TvActivity
     private boolean tvMode;
     /** Second press inside this window leaves the app on the television shell. */
     private long tvBackAt;
-    private final SettingsPage.Host settingsHost = day -> {
-        UiStyle.setLumenDay(this, day);
-        home = null; // Inactive while settings is visible; rebuild in the new palette on entry.
-        refreshAppearance(false);
-    };
+    private long appliedThemeRevision=-1;
 
     private static final String[] TAB_IDS = { TAB_HOME, TAB_FAV, TAB_SERVERS, TAB_SETTINGS };
     private static final String[] TAB_NAMES = { "首页", "观看", "服务器", "设置" };
@@ -140,9 +140,9 @@ public class MainActivity extends TvActivity
         String id = intent.getStringExtra(EXTRA_OPEN_SERVER);
         if (id == null || id.isEmpty()) return;
         intent.removeExtra(EXTRA_OPEN_SERVER);
-        switchServerInPlace(id);
-        if (!TAB_HOME.equals(current)) show(TAB_HOME);
-        else if (home != null) { home.setActive(true); home.reload(); }
+        switchServerInPlace(id,false);
+        if(!TAB_HOME.equals(current))show(TAB_HOME);
+        else if(home!=null){home.setActive(true);home.reload();}
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -172,20 +172,15 @@ public class MainActivity extends TvActivity
     }
 
     private boolean firstResume=true;
-    @Override protected void onPause() {
-        if (home != null) home.pauseHero();
-        super.onPause();
-    }
-
     @Override protected void onResume() {
         super.onResume();
         if (pendingOpenServer != null) {
             String id = pendingOpenServer;
             pendingOpenServer = null;
-            switchServerInPlace(id);
-            if (!TAB_HOME.equals(current)) show(TAB_HOME);
+            switchServerInPlace(id,false);
+            if(!TAB_HOME.equals(current))show(TAB_HOME);
+            else if(home!=null){home.setActive(true);home.reload();}
         }
-        if (home != null && TAB_HOME.equals(current)) home.resumeHero();
         KeepAliveJobs.restore(this);
         if(firstResume) {firstResume=false;return;}
         long now=System.currentTimeMillis();
@@ -194,7 +189,9 @@ public class MainActivity extends TvActivity
         if(now-lastProbeAt>60000L){lastProbeAt=now;connections.refreshStale();DanmakuSources.probeAll(this,() -> {if(settingsPage!=null)settingsPage.refreshSources();});}
         store.load();
         if(serverSwitcher!=null){if(TAB_HOME.equals(current))serverSwitcher.refresh();serverSwitcher.refreshIcons();}
-        if(TAB_SERVERS.equals(current)&&serversPage!=null){serversPage.refreshConnections();serversPage.refreshIcons();}
+        if(TAB_SERVERS.equals(current)&&serversPage!=null){serversPage.refreshConnections();serversPage.refreshIcons();serversPage.refreshFromPairing();}
+        if(linesPage!=null)linesPage.refreshFromPairing();
+        if(settingsPage!=null)settingsPage.refreshSources();
         // Player queues its final Stopped in onPause before this Activity resumes.
         // Only read server records after that queued HTTP attempt has completed.
         PlaybackReport.runAfterPending(() -> runOnUiThread(() -> {
@@ -207,6 +204,10 @@ public class MainActivity extends TvActivity
     /** File picker results for backup export / restore. */
     @Override protected void onActivityResult(int requestCode, int resultCode, android.content.Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if(requestCode==SearchPanel.REQ_PHONE_SEARCH){
+            if(searchPanel!=null)searchPanel.onPhoneSearchResult(requestCode,resultCode,data);
+            return;
+        }
         if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
         if (requestCode == SettingsPage.REQ_BACKUP_SAVE || requestCode == SettingsPage.REQ_BACKUP_OPEN) {
             if (settingsPage != null) settingsPage.onBackupPicked(requestCode, data.getData());
@@ -264,10 +265,8 @@ public class MainActivity extends TvActivity
         // The rail paints its own backgrounds; keep the theme pass from stamping card
         // surfaces onto every entry (that is what turned the entries white on pale themes).
         UiStyle.protect(tvRail);
-        FrameLayout.LayoutParams rlp = new FrameLayout.LayoutParams(
-                Ui.dp(this, 196), FrameLayout.LayoutParams.MATCH_PARENT);
-        rlp.gravity = Gravity.START;
-        shell.addView(tvRail, rlp);
+        FrameLayout.LayoutParams rlp=new FrameLayout.LayoutParams(-2,TvRail.preferredHeight(this),Gravity.TOP|Gravity.CENTER_HORIZONTAL);
+        rlp.topMargin=Ui.dp(this,12);shell.addView(tvRail,rlp);
 
         pageHost = new FrameLayout(this);
         pageHost.setClipChildren(false);
@@ -277,13 +276,18 @@ public class MainActivity extends TvActivity
         // rail (right does nothing), and a page with cards takes focus through them.
         FrameLayout.LayoutParams plp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT);
-        plp.leftMargin = Ui.dp(this, 196);
+        plp.topMargin=Ui.dp(this,12)+TvRail.preferredHeight(this)+Ui.dp(this,12);
         shell.addView(pageHost, plp);
 
-        // DPAD right leaves the rail for the page, left comes back.
         tvRail.setId(View.generateViewId());
-        tvRail.setNextFocusRightId(pageHost.getId());
-        pageHost.setNextFocusLeftId(tvRail.getId());
+        shell.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> {
+            applyTvGeometry(r-l);
+            linkTvContentFocus();
+        });
+        pageHost.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> linkTvContentFocus());
+        // Metadata can replace cards without changing the page container's bounds. Bind
+        // DOWN/UP after the actual child layout, not just after a container resize.
+        pageHost.getViewTreeObserver().addOnGlobalLayoutListener(this::linkTvContentFocus);
 
         // Phone-parity server switch: the same glass panel, only hung underneath the rail
         // entry that opens it instead of being pinned to the screen corner.
@@ -293,7 +297,10 @@ public class MainActivity extends TvActivity
             @Override public boolean failed(String id) { return connections != null && connections.failed(id); }
             @Override public void selectServer(String id) {
                 switchServerInPlace(id);
-                if (home != null) home.reload();
+            }
+            @Override public void openServerLines(String id) {
+                Server server=store.server(id);
+                if(server!=null)openLinesPage(server,true);
             }
             @Override public void expansionChanged(boolean open) {
                 // Closing the panel always hands the D-pad back to the rail entry, otherwise
@@ -304,6 +311,70 @@ public class MainActivity extends TvActivity
         serverSwitcher.anchorTo(tvRail.serverEntry());
         shell.addView(serverSwitcher, new FrameLayout.LayoutParams(-1, -1));
         return shell;
+    }
+
+    private void applyTvGeometry(int width) {
+        if (!tvMode || tvRail == null || pageHost == null || width <= 0) return;
+        int navHeight=TvRail.preferredHeight(this);
+        float density=getResources().getDisplayMetrics().density;
+        tvRail.setCompact((width-leftInsetPx-rightInsetPx)/Math.max(.01f,density)<700f);
+        FrameLayout.LayoutParams rail=(FrameLayout.LayoutParams)tvRail.getLayoutParams();
+        int barTop=topInsetPx+Ui.dp(this,12);
+        if(rail.width!=-2||rail.height!=navHeight||rail.leftMargin!=0
+                ||rail.rightMargin!=0||rail.topMargin!=barTop||rail.bottomMargin!=0){
+            rail.width=-2;rail.height=navHeight;rail.leftMargin=0;rail.rightMargin=0;
+            rail.topMargin=barTop;rail.bottomMargin=0;rail.gravity=Gravity.TOP|Gravity.CENTER_HORIZONTAL;
+            tvRail.setLayoutParams(rail);
+        }
+        FrameLayout.LayoutParams content=(FrameLayout.LayoutParams)pageHost.getLayoutParams();
+        int contentTop=TAB_HOME.equals(current)?0:barTop+navHeight+Ui.dp(this,12);
+        if(content.leftMargin!=leftInsetPx||content.rightMargin!=rightInsetPx
+                ||content.topMargin!=contentTop||content.bottomMargin!=navInsetPx){
+            content.leftMargin=leftInsetPx;content.rightMargin=rightInsetPx;
+            content.topMargin=contentTop;content.bottomMargin=navInsetPx;
+            pageHost.setLayoutParams(content);
+        }
+        if(searchPanel!=null){
+            FrameLayout.LayoutParams search=(FrameLayout.LayoutParams)searchPanel.getLayoutParams();
+            int searchTop=barTop+navHeight+Ui.dp(this,12);
+            if(search.leftMargin!=content.leftMargin||search.rightMargin!=content.rightMargin||search.topMargin!=searchTop){
+                search.leftMargin=content.leftMargin;search.rightMargin=content.rightMargin;search.topMargin=searchTop;
+                searchPanel.setLayoutParams(search);
+            }
+        }
+    }
+
+    @Override public void pageFocusTargetsChanged() {
+        if(pageHost!=null)pageHost.post(this::linkTvContentFocus);
+    }
+
+    /** Link to a real page control, not the non-focusable page container. */
+    private void linkTvContentFocus() {
+        if (!tvMode || tvRail == null || pageHost == null) return;
+        if(searchPanel!=null)return;
+        // getFocusables filters out ordinary cards while the window is in touch mode.
+        // Keep a semantic inventory so the first subsequent remote DOWN still has a target.
+        View first=null;
+        for (View candidate : TvHomeFocus.targets(pageHost)) {
+            if (candidate.isShown() && candidate.isEnabled() && candidate.isClickable()
+                    && !(candidate instanceof android.webkit.WebView) && candidate.getWidth() > 0) { first = candidate;break; }
+        }
+        int id = View.NO_ID;
+        if (first != null) {
+            if (first.getId() == View.NO_ID) first.setId(View.generateViewId());
+            id = first.getId();
+        }
+        tvRail.setContentFocusTarget(first);
+        View top=tvRail.firstFocusable();
+        if(top!=null&&first!=null){
+            if(top.getId()==View.NO_ID)top.setId(View.generateViewId());
+            int[] at=new int[2];first.getLocationInWindow(at);int firstY=at[1];
+            for(View candidate:TvHomeFocus.targets(pageHost)){
+                if(!candidate.isShown()||!candidate.isEnabled()||!candidate.isClickable())continue;
+                candidate.getLocationInWindow(at);
+                if(Math.abs(at[1]-firstY)<=Ui.dp(this,6))candidate.setNextFocusUpId(top.getId());
+            }
+        }
     }
 
     private View buildShell() {
@@ -388,7 +459,6 @@ public class MainActivity extends TvActivity
             public String activeServerId(){return activeServer();}
             public boolean failed(String id){return connections!=null&&connections.failed(id);}
             public void selectServer(String id){switchServerInPlace(id);}
-            public void expansionChanged(boolean open){if(home!=null)home.setServerMenuOpen(open);}
         });
         shell.addView(serverSwitcher,new FrameLayout.LayoutParams(-1,-1));
         searchButton = new Glass.Panel(this);
@@ -467,9 +537,10 @@ public class MainActivity extends TvActivity
         tabButtons.add(col);
     }
 
-    void compactPreview(int bg,float p){if(wallpaper!=null)wallpaper.previewBackground(bg);if(glassBar!=null)glassBar.refresh();if(searchButton!=null)searchButton.refresh();if(shellRef!=null)shellRef.setBackgroundColor(bg);for(int i=0;i<tabLabels.size();i++){int color=TAB_IDS[i].equals(current)?LumenPreview.mix(0xff99a3ff,0xff755000,p):LumenPreview.mix(0xffd7d4cf,0xff595040,p);tabLabels.get(i).setTextColor(color);if(!rasterIcons[i])tabIcons.get(i).setColorFilter(color);}}
-    private void refreshAppearance(boolean animateSelection) {
-        if (shellRef == null) return;
+    /** Called only by the shared appearance commit; preserves cached page data and focus. */
+    @Override public void applyThemeSnapshot(Theme snapshot,long revision) {
+        if(shellRef==null||appliedThemeRevision==revision)return;
+        appliedThemeRevision=revision;
         updateSystemBars();
         shellRef.setBackgroundColor(Ui.BG);
         if (wallpaper != null) wallpaper.sync();
@@ -489,18 +560,26 @@ public class MainActivity extends TvActivity
             for (ImageView icon : tabIcons) NavIconMotion.stop(icon);
             NavIconMotion.stop(searchIcon);
         }
-        if (pageHost != null && pageHost.getChildCount() > 0) {
-            View page = pageHost.getChildAt(0);
-            if (page != settingsPage) page.setBackgroundColor(Ui.veil());
-            if (page instanceof HomePage) ((HomePage) page).applyStyle();
-            else if (page instanceof ServersPage) ((ServersPage) page).applyStyle();
-            else if (page instanceof WatchPage) ((WatchPage) page).applyStyle();
-            else if (page instanceof SettingsPage) ((SettingsPage)page).refresh();
-            else if (page instanceof SimpleListPage) ((SimpleListPage) page).applyStyle();
+        // Update retained pages now, including detached Home/Watch instances. Re-entering a
+        // page must not create its palette a step later or discard its scroll/focus state.
+        if(home!=null)home.applyStyle();
+        if(watch!=null)watch.applyStyle();
+        if(serversPage!=null)serversPage.applyStyle();
+        if(settingsPage!=null)settingsPage.applyTheme(snapshot);
+        if(linesPage!=null)linesPage.build();
+        if(pageHost!=null&&pageHost.getChildCount()>0){
+            View page=pageHost.getChildAt(0);
+            if(page instanceof SimpleListPage)((SimpleListPage)page).applyStyle();
         }
         if (searchPanel != null) searchPanel.applyAppearance();
-        // setLumenDay already restyles registered trees; do not walk the shell twice.
-        refreshNavigation(animateSelection);
+        // The TV rail paints its own fills and is protected from the style walk, so it has to
+        // be told about a palette switch; focus rings on screen capture their colour too.
+        if (tvRail != null) tvRail.applyTheme();
+        if (tvMode) {
+            try { TvUi.refreshRings(getWindow().getDecorView()); } catch (Throwable ignored) {}
+        }
+        // UiStyle defers the role-based passes until all protected/custom components are ready.
+        refreshNavigation(false);
         applyChromePadding();
         syncWallpaperScroll();
     }
@@ -800,9 +879,23 @@ public class MainActivity extends TvActivity
     }
 
     private void applyChromePadding() {
-        if (pageHost == null || glassBar == null) return;
+        if (pageHost == null) return;
+        if (tvMode) {
+            if (shellRef != null) applyTvGeometry(shellRef.getWidth());
+            if(serverSwitcher!=null)serverSwitcher.setInsets(leftInsetPx,topInsetPx,rightInsetPx,navInsetPx);
+            if(searchPanel!=null)searchPanel.setInsets(0,searchNavInsetPx,0,0,searchImeBottomPx);
+            if(pageHost.getChildCount()>0) {
+                View page=pageHost.getChildAt(0);
+                if(page instanceof WatchPage)((WatchPage)page).setBottomClearance(Ui.dp(this,12));
+                if(page instanceof HomePage)((HomePage)page).setHeaderInsets(0,0);
+                if(page.getPaddingTop()!=0||page.getPaddingBottom()!=0)page.setPadding(0,0,0,0);
+            }
+            pageHost.post(this::linkTvContentFocus);
+            return;
+        }
+        if (glassBar == null) return;
         applyNavigationGeometry();
-        if(serverSwitcher!=null)serverSwitcher.setInsets(topInsetPx,navInsetPx);
+        if(serverSwitcher!=null)serverSwitcher.setInsets(leftInsetPx,topInsetPx,rightInsetPx,navInsetPx);
         if (searchPanel != null)
             searchPanel.setInsets(topInsetPx, searchNavInsetPx, leftInsetPx, rightInsetPx, searchImeBottomPx);
         if (pageHost.getChildCount() > 0) {
@@ -823,7 +916,6 @@ public class MainActivity extends TvActivity
     // ------------------------------------------------------------- tabs
 
     void show(String tab) {
-        if(wallpaper!=null)wallpaper.previewBackground(0);
         if (!validTab(tab)) tab = TAB_HOME;
         closeSearch();
         if(serverSwitcher!=null)serverSwitcher.collapse(false);
@@ -866,7 +958,7 @@ public class MainActivity extends TvActivity
                     if(watch!=null)watch.reload();
                 }
                 public void onOpen(String id){
-                    switchServerInPlace(id);
+                    switchServerInPlace(id,false);
                     if(serverSwitcher!=null)serverSwitcher.refresh();
                     show(TAB_HOME);
                 }
@@ -880,7 +972,7 @@ public class MainActivity extends TvActivity
             watch.applyStyle();
             watch.reload();
         } else {
-            if(settingsPage==null){settingsPage=new SettingsPage(this,settingsHost);settingsPage.setBackdrop(wallpaper);}
+            if(settingsPage==null){settingsPage=new SettingsPage(this);settingsPage.setBackdrop(wallpaper);}
             else settingsPage.refresh();
             page=settingsPage;
         }
@@ -903,8 +995,11 @@ public class MainActivity extends TvActivity
     }
 
     /** 线路页换进页面栈，和设置分组页同一套：整页、带安全区、不盖底部导航。 */
-    private void openLinesPage(Server server){
+    private void openLinesPage(Server server){openLinesPage(server,false);}
+    private void openLinesPage(Server server,boolean returnToSwitcher){
         if(server==null)return;
+        linesReturnToSwitcher=returnToSwitcher&&tvMode;
+        linesReturnServerId=server.id==null?"":server.id;
         if(!TAB_SERVERS.equals(current))show(TAB_SERVERS);
         linesPage=new ServerLinesPage(this,store,server,new ServerLinesPage.Done(){
             public void onChanged(){
@@ -919,13 +1014,35 @@ public class MainActivity extends TvActivity
         pageHost.addView(linesPage,new FrameLayout.LayoutParams(-1,-1));
         applyChromePadding();
         UiStyle.applyTree(linesPage,"servers");
+        if(tvMode){
+            final ServerLinesPage routePage=linesPage;
+            final String activeLine=server.activeLineId==null?"":server.activeLineId;
+            routePage.post(()->{
+                if(routePage!=linesPage||!routePage.isAttachedToWindow())return;
+                View target=TvConfigUi.findByTag(routePage,"line.card."+activeLine);
+                if(target==null)target=TvConfigUi.findByTag(routePage,"line.card.");
+                if(target!=null){
+                    target.requestFocus();android.graphics.Rect rect=new android.graphics.Rect();target.getDrawingRect(rect);
+                    rect.inset(-Ui.dp(this,6),-Ui.dp(this,8));target.requestRectangleOnScreen(rect,false);
+                }else TvConfigUi.focusFirst(routePage);
+            });
+        }
         if(wallpaper!=null)wallpaper.setScrollOffset(0);
     }
 
     private void closeLinesPage(){
+        boolean returnToSwitcher=linesReturnToSwitcher;
+        String serverId=linesReturnServerId;
+        linesReturnToSwitcher=false;linesReturnServerId="";
         if(linesPage!=null)linesPage.release();
         linesPage=null;
-        show(TAB_SERVERS);
+        if(returnToSwitcher){
+            show(TAB_HOME);
+            if(serverSwitcher!=null)serverSwitcher.openForServer(serverId);
+        }else{
+            show(TAB_SERVERS);
+            if(serversPage!=null)serversPage.focusServer(serverId);
+        }
     }
     private void paintTabs(boolean animateSelection) {
         StyleTokens s = Theme.get().style;
@@ -991,6 +1108,10 @@ public class MainActivity extends TvActivity
     }
 
     @Override public void openServers() { show(TAB_SERVERS); }
+    @Override public void openContinueWatching(){
+        show(TAB_FAV);
+        if(watch!=null)watch.openContinueWatching();
+    }
     @Override public void openServerSwitcher(){if(serverSwitcher!=null&&TAB_HOME.equals(current)&&!serverSwitcher.isExpanded())serverSwitcher.toggle();}
     private void syncSearchButton() {
         if (searchButton == null) return;
@@ -1008,19 +1129,22 @@ public class MainActivity extends TvActivity
     }
 
     @Override public void searchTitle(String term){openSearch();if(searchPanel!=null)searchPanel.searchAll(term);}
-    private void openSearch() {
+    public void openSearch() {
         if (searchPanel != null) return;
         if (serverSwitcher != null && serverSwitcher.isExpanded()) serverSwitcher.collapse(false);
+        searchReturnFocus=tvMode&&shellRef!=null?shellRef.findFocus():null;
+        searchReturnKey=searchReturnFocus==null?null:TvHomeFocus.keyOf(searchReturnFocus);
         searchPanel = new SearchPanel(this, store, activeServer(), this::closeSearch);
         if (tvMode) {
             // The TV shell has no glass chrome at all, so skip every glassBar/searchButton touch.
-            // Keep the rail mounted and inset the panel by its width: a full-bleed panel here
-            // would read as a different screen and breaks the left-alignment of every other page.
+            // Keep the six-entry top bar mounted; search uses the same content rectangle as every page.
             pageHost.setVisibility(View.INVISIBLE);
-            if (home != null && TAB_HOME.equals(current)) home.setServerMenuOpen(true);
             FrameLayout.LayoutParams slp = new FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT);
-            slp.leftMargin = Ui.dp(this, 196);
+            FrameLayout.LayoutParams pageBounds=(FrameLayout.LayoutParams)pageHost.getLayoutParams();
+            slp.leftMargin=pageBounds.leftMargin;slp.rightMargin=pageBounds.rightMargin;
+            slp.topMargin=tvMode?topInsetPx+Ui.dp(this,12)+TvRail.preferredHeight(this)+Ui.dp(this,12):pageBounds.topMargin;
+            slp.bottomMargin=pageBounds.bottomMargin;
             shellRef.addView(searchPanel, slp);
             searchPanel.show();
             if (searchPanel.isAttachedToWindow()) searchPanel.requestApplyInsets();
@@ -1031,7 +1155,6 @@ public class MainActivity extends TvActivity
         pageHost.setVisibility(View.INVISIBLE);
         glassBar.setVisibility(View.INVISIBLE);
         if (serverSwitcher != null) serverSwitcher.setVisibility(View.INVISIBLE);
-        if (home != null && TAB_HOME.equals(current)) home.setServerMenuOpen(true);
         searchPanel.setBackdrop(bgLayer);
         searchPanel.setTranslationZ(Math.max(glassBar.getZ(), searchButton.getZ()) + Ui.dp(this, 1));
         shellRef.addView(searchPanel, new FrameLayout.LayoutParams(-1, -1));
@@ -1049,21 +1172,27 @@ public class MainActivity extends TvActivity
         if (old.getParent() instanceof ViewGroup) ((ViewGroup) old.getParent()).removeView(old);
         pageHost.setVisibility(View.VISIBLE);
         if (glassBar != null) glassBar.setVisibility(View.VISIBLE);
-        if (serverSwitcher != null) serverSwitcher.setVisibility(TAB_HOME.equals(current) ? View.VISIBLE : View.GONE);
-        if (home != null && TAB_HOME.equals(current)) home.setServerMenuOpen(false);
+        if (serverSwitcher != null) serverSwitcher.setVisibility((tvMode||TAB_HOME.equals(current)) ? View.VISIBLE : View.GONE);
         syncSearchButton();
-        if (tvMode && tvRail != null) { tvRail.select(current); tvRail.focusSelected(); }
+        if(tvMode&&tvRail!=null){
+            tvRail.select(current);
+            View back=searchReturnKey==null?searchReturnFocus:TvHomeFocus.findByKey(pageHost,searchReturnKey);
+            if(back==null||!back.isShown()||!back.isEnabled()||!back.requestFocus())tvRail.focusSelected();
+        }
+        searchReturnFocus=null;searchReturnKey=null;
     }
     private String activeServer(){
         String remembered=store.setting("last_server_id","");List<Server> all=store.servers();
         for(Server server:all)if(server.id.equals(remembered))return remembered;
         return all.isEmpty()?"":all.get(0).id;
     }
-    private void switchServerInPlace(String id){
+    private void switchServerInPlace(String id){switchServerInPlace(id,true);}
+    /** Server selection persists here; the caller owns the single current-page refresh. */
+    private void switchServerInPlace(String id,boolean refreshHome){
         Server visited=store.server(id);if(visited==null)return;
         visited.lastVisitedAt=System.currentTimeMillis();store.putServer(visited);
         try{store.mergeSettings(new org.json.JSONObject().put("last_server_id",id));}catch(Exception ignored){}
-        if(home!=null){home.setActive(true);home.reload();}
+        if(home!=null&&refreshHome){home.setActive(TAB_HOME.equals(current));home.reload();}
         if(serverSwitcher!=null)serverSwitcher.refresh();
         if(connections!=null&&connections.failed(id))connections.retry(id);
     }
@@ -1132,9 +1261,8 @@ public class MainActivity extends TvActivity
         FrameLayout.LayoutParams vlp = new FrameLayout.LayoutParams(
                 android.view.ViewGroup.LayoutParams.MATCH_PARENT,
                 android.view.ViewGroup.LayoutParams.MATCH_PARENT);
-        // The TV shell keeps the rail visible under a full-screen editor; start the editor
-        // after the rail so the two do not overlap.
-        if (tvMode) vlp.leftMargin = Ui.dp(this, 196);
+        // TV editors occupy the content rectangle below the top navigation.
+        if(tvMode){vlp.topMargin=topInsetPx+Ui.dp(this,12)+TvRail.preferredHeight(this)+Ui.dp(this,12);vlp.leftMargin=leftInsetPx;vlp.rightMargin=rightInsetPx;vlp.bottomMargin=navInsetPx;}
         overlayLayer.addView(v, vlp);
 
         UiStyle.applyTree(v, "servers");
@@ -1145,7 +1273,7 @@ public class MainActivity extends TvActivity
             pageHost.setVisibility(View.VISIBLE);
             if (glassBar != null) glassBar.setVisibility(View.VISIBLE);
             syncSearchButton();
-            if(serverSwitcher!=null)serverSwitcher.setVisibility(TAB_HOME.equals(current)?View.VISIBLE:View.GONE);
+            if(serverSwitcher!=null)serverSwitcher.setVisibility((tvMode||TAB_HOME.equals(current))?View.VISIBLE:View.GONE);
         }
         if (overlayLayer != null) {
             overlayLayer.removeView(v);

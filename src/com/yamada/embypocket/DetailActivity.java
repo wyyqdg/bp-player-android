@@ -96,6 +96,8 @@ public class DetailActivity extends TvActivity {
     }
     private ScrollView scroll;
     private LinearLayout root,toolbar,resources,castSlot,artSlot,similarSlot,episodeSlot;
+    private View toolbarMore;
+    private LinearLayout favAction,followAction,watchedAction,audioAction;
     private TextView toolbarTitle,favLabel,watchedLabel,followLabel;
     private ImageView favGlyph,watchedGlyph,followGlyph;
 
@@ -141,6 +143,8 @@ public class DetailActivity extends TvActivity {
     private LinearLayout episodeHolder;
     private HorizontalScrollView episodeScroller;
     private int firstEpisodeCard;
+    /** TV focus handoff: the control that opened the full-season sheet, and the selector rows. */
+    private View seasonReturnFocus,versionRowView,audioRowView;
 
     private final List<Future<?>> resourceWork=new ArrayList<>();
     private final Map<String,List<DetailResourceLookup.Entry>> resourceGroups=new LinkedHashMap<>();
@@ -233,7 +237,8 @@ public class DetailActivity extends TvActivity {
         toolbarTitle=text("电影档案",13,true,"detail.caption");toolbarTitle.setAlpha(0f);
         toolbarTitle.setMaxLines(1);toolbarTitle.setEllipsize(TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams titleLp=new LinearLayout.LayoutParams(0,-2,1);titleLp.leftMargin=dp(14);toolbar.addView(toolbarTitle,titleLp);
-        toolbar.addView(iconButton(PlayerIcons.MORE,"更多信息",this::showMore),new LinearLayout.LayoutParams(dp(44),dp(44)));
+        toolbarMore=iconButton(PlayerIcons.MORE,"更多信息",this::showMore);
+        toolbar.addView(toolbarMore,new LinearLayout.LayoutParams(dp(44),dp(44)));
         stage.addView(toolbar,new FrameLayout.LayoutParams(-1,-2,Gravity.TOP));
     }
     private void load() {
@@ -274,18 +279,42 @@ public class DetailActivity extends TvActivity {
         String name=DetailData.name(j,fallbackName);toolbarTitle.setText(name);
         buildHero(j,name);LinearLayout content=column();
         int width=getResources().getDisplayMetrics().widthPixels;
-        int bodyWidth=Math.min(DetailLayout.bodyWidth(width),LayoutConfig.contentMaxWidth(this));
-        int side=Math.max(dp(18),(width-bodyWidth)/2);
-        content.setPadding(side,dp(4),side,dp(30));content.setBackgroundColor(pageTone());
+        int height=getResources().getDisplayMetrics().heightPixels;
+        float density=getResources().getDisplayMetrics().density;
+        boolean tv=TvUi.isTv(this);
+        int bodyWidth=tv?TvDetailLayout.bodyWidth(width,height,density)
+                :Math.min(DetailLayout.bodyWidth(width),LayoutConfig.contentMaxWidth(this));
+        int side=Math.max(tv?dp(36):dp(18),(width-bodyWidth)/2);
+        content.setPadding(side,dp(tv?10:4),side,dp(tv?44:30));content.setBackgroundColor(pageTone());
         root.addView(content,new LinearLayout.LayoutParams(-1,-2));
         String metaText=DetailData.metadata(j);
         double rating=j==null?0:j.optDouble("CommunityRating",0);
         if(rating>0&&rating<=10)metaText+=(metaText.isEmpty()?"":"  ·  ")+String.format(Locale.US,"评分 %.1f",rating);
+        TextView meta=null;
         if(!metaText.isEmpty()) {
-            TextView meta=text(metaText,13,false,"detail.caption");meta.setTextColor(Ui.TEXT);content.addView(meta);
+            meta=text(metaText,tv?15:13,false,"detail.caption");meta.setTextColor(Ui.TEXT);
+            meta.setMaxLines(tv?2:1);meta.setEllipsize(TextUtils.TruncateAt.END);
         }
-        buildPlayback(content,name);
-        buildOverview(content,j);
+        if(tv) {
+            // Ten-foot detail: facts and synopsis on the left, the play/version/audio actions
+            // on the right, both aligned to the same real content width as the hero.
+            LinearLayout band=row();band.setGravity(Gravity.TOP);
+            LinearLayout info=column();
+            if(meta!=null)info.addView(meta);
+            buildOverview(info,j);
+            LinearLayout actions=column();
+            buildPlayback(actions,name);
+            linkTvDetailFocus();
+            band.addView(info,new LinearLayout.LayoutParams(0,-2,TvDetailLayout.infoWeight()/100f));
+            LinearLayout.LayoutParams actionLp=new LinearLayout.LayoutParams(0,-2,TvDetailLayout.actionWeight()/100f);
+            actionLp.leftMargin=dp(30);
+            band.addView(actions,actionLp);
+            content.addView(band,marginTop(20));
+        } else {
+            if(meta!=null)content.addView(meta);
+            buildPlayback(content,name);
+            buildOverview(content,j);
+        }
         episodeSlot=column();content.addView(episodeSlot);buildEpisodes(seasons);
         resources=column();content.addView(resources);buildResources();
         if(!isEpisodeCollection())beginResources(playableItem());
@@ -312,10 +341,53 @@ public class DetailActivity extends TvActivity {
         // D-pad reachable, then put the remote on the play button.
         if (TvUi.isTv(this)) {
             TvUi.decorate(stage);
-            if (playButton != null && playButton.isShown()) playButton.requestFocus();
-            else TvUi.focusFirst(stage);
+            final int layoutToken=loadToken;
+            // render() may replace the entire ScrollView child tree while async metadata arrives.
+            // Explicitly invalidate the measured chain so the replacement hero/content cannot
+            // inherit the old root size without receiving a traversal.
+            root.forceLayout();scroll.forceLayout();stage.forceLayout();
+            getWindow().getDecorView().requestLayout();stage.invalidate();
+            final View expectedHero=root.getChildAt(0);
+            final android.view.ViewTreeObserver observer=stage.getViewTreeObserver();
+            observer.addOnPreDrawListener(new android.view.ViewTreeObserver.OnPreDrawListener(){
+                @Override public boolean onPreDraw(){
+                    if(observer.isAlive())observer.removeOnPreDrawListener(this);
+                    if(!active(layoutToken)||root.getChildCount()==0||root.getChildAt(0)!=expectedHero)return true;
+                    if(playButton!=null&&playButton.isShown()&&playButton.getWidth()>0)playButton.requestFocus();
+                    return true;
+                }
+            });
         }
     }
+    private void linkTvDetailFocus() {
+        if(!TvUi.isTv(this))return;
+        View[] targets={toolbarMore,playButton,favAction,followAction,watchedAction,audioAction,preselectCard};
+        for(View target:targets)if(target!=null&&target.getId()==View.NO_ID)target.setId(View.generateViewId());
+        if(toolbarMore!=null&&playButton!=null){
+            toolbarMore.setNextFocusDownId(playButton.getId());
+            toolbarMore.setNextFocusLeftId(toolbarMore.getId());
+            toolbarMore.setNextFocusRightId(toolbarMore.getId());
+            playButton.setNextFocusUpId(toolbarMore.getId());
+        }
+        if(playButton!=null&&favAction!=null){
+            playButton.setNextFocusDownId(favAction.getId());
+            // The play control spans the action column. Keep a horizontal press there instead of
+            // jumping diagonally to the toolbar; all secondary actions are directly below.
+            playButton.setNextFocusRightId(playButton.getId());
+        }
+        View[] row={favAction,followAction,watchedAction,audioAction};
+        for(int i=0;i<row.length;i++)if(row[i]!=null){
+            if(i>0&&row[i-1]!=null)row[i].setNextFocusLeftId(row[i-1].getId());
+            else row[i].setNextFocusLeftId(row[i].getId());
+            if(i+1<row.length&&row[i+1]!=null)row[i].setNextFocusRightId(row[i+1].getId());
+            else row[i].setNextFocusRightId(row[i].getId());
+        }
+        if(audioAction!=null&&preselectCard!=null){
+            audioAction.setNextFocusDownId(preselectCard.getId());
+            preselectCard.setNextFocusUpId(audioAction.getId());
+        }
+    }
+
     /** Setting: play the same trailer the carousel uses, on the detail hero. */
     static boolean detailTrailers(android.content.Context c) {
         return c.getSharedPreferences("player_prefs", MODE_PRIVATE)
@@ -387,7 +459,10 @@ public class DetailActivity extends TvActivity {
     private void buildHero(JSONObject j,String name) {
         int w=getResources().getDisplayMetrics().widthPixels;
         int h=getResources().getDisplayMetrics().heightPixels;
-        heroBottom=DetailLayout.heroHeight(w,h,Math.max(safeTop,Ui.statusBar(this)));
+        boolean tv=TvUi.isTv(this);
+        float density=getResources().getDisplayMetrics().density;
+        heroBottom=tv?TvDetailLayout.heroHeight(w,h,Math.max(safeTop,Ui.statusBar(this)),density)
+                :DetailLayout.heroHeight(w,h,Math.max(safeTop,Ui.statusBar(this)));
         // FadeImageView melts the artwork away at its bottom edge: whatever sits behind the
         // hero is what the user sees there, so it has to be the wallpaper, not a black plate.
         FrameLayout hero=new FrameLayout(this);hero.setBackgroundColor(pageTone());
@@ -425,14 +500,17 @@ public class DetailActivity extends TvActivity {
                 new int[]{page, (page & 0x00FFFFFF) | 0x99000000, page & 0x00FFFFFF}));
         hero.addView(heroSeam,new FrameLayout.LayoutParams(-1,dp(120),Gravity.BOTTOM));
         LinearLayout titleBox=column();FrameLayout.LayoutParams tp=new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM);
-        int heroSide=Math.max(dp(18),(w-Math.min(DetailLayout.bodyWidth(w),LayoutConfig.contentMaxWidth(this)))/2);
-        tp.leftMargin=heroSide;tp.rightMargin=heroSide;tp.bottomMargin=dp(16);
+        int heroBody=tv?TvDetailLayout.bodyWidth(w,h,density):Math.min(DetailLayout.bodyWidth(w),LayoutConfig.contentMaxWidth(this));
+        int heroSide=Math.max(dp(tv?36:18),(w-heroBody)/2);
+        tp.leftMargin=heroSide;tp.rightMargin=heroSide;tp.bottomMargin=dp(tv?26:16);
         hero.addView(titleBox,tp);
         JSONObject logo=DetailData.logo(j);
         ImageView wordmark=new ImageView(this);wordmark.setScaleType(ImageView.ScaleType.FIT_START);
         wordmark.setVisibility(View.GONE);
-        titleBox.addView(wordmark,new LinearLayout.LayoutParams(Math.min(DetailLayout.logoWidth(w),dp(290)),Math.min(DetailLayout.logoHeight(w,h),dp(82))));
-        TextView title=text(name,25,true,"detail.title");title.setMaxLines(2);title.setEllipsize(TextUtils.TruncateAt.END);
+        int wordmarkW=Math.min(DetailLayout.logoWidth(w),dp(tv?420:290));
+        int wordmarkH=Math.min(DetailLayout.logoHeight(w,h),dp(tv?120:82));
+        titleBox.addView(wordmark,new LinearLayout.LayoutParams(wordmarkW,wordmarkH));
+        TextView title=text(name,tv?32:25,true,"detail.title");title.setMaxLines(2);title.setEllipsize(TextUtils.TruncateAt.END);
         titleBox.addView(title,marginTop(8));
         if(logo!=null){
             heroLogoWidth=Math.min(900,DetailLayout.logoWidth(w));
@@ -464,41 +542,53 @@ public class DetailActivity extends TvActivity {
         return new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,colors);
     }
     private void buildPlayback(LinearLayout content,String name) {
-        buildPreselectCard(content);
+        boolean tv=TvUi.isTv(this);
+        // TV puts the play action first inside the right-hand column; phone keeps the compact
+        // version/audio sheet above the play button exactly as before.
+        if(!tv) buildPreselectCard(content);
+        buildPlayHead(content,name,tv);
+        buildActionRow(content,tv);
+        if(tv) buildPreselectCard(content);
+        updateToggles();updatePlayLabel();
+    }
 
+    private void buildPlayHead(LinearLayout content,String name,boolean tv) {
         LinearLayout head=row();head.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout play=row();play.setGravity(Gravity.CENTER);play.setPadding(dp(18),dp(10),dp(18),dp(10));
+        LinearLayout play=row();play.setGravity(Gravity.CENTER);
+        play.setPadding(dp(tv?24:18),dp(tv?12:10),dp(tv?24:18),dp(tv?12:10));
         int ink=contrast(Ui.ACCENT);
         play.setBackground(detailRipple(Ui.ACCENT,ink,99));UiStyle.protect(play);
-        ImageView glyph=new ImageView(this);glyph.setImageDrawable(new PlayerIcons(this,PlayerIcons.PLAY,ink,1.7f,20));
-        play.addView(glyph,new LinearLayout.LayoutParams(dp(20),dp(20)));
-        playLabel=text("播放",15,true,"detail.body");playLabel.setTypeface(UiStyle.typeface(this,true));
+        ImageView glyph=new ImageView(this);glyph.setImageDrawable(new PlayerIcons(this,PlayerIcons.PLAY,ink,1.7f,tv?24:20));
+        play.addView(glyph,new LinearLayout.LayoutParams(dp(tv?24:20),dp(tv?24:20)));
+        playLabel=text("播放",tv?18:15,true,"detail.body");playLabel.setTypeface(UiStyle.typeface(this,true));
         playLabel.setTextColor(ink);playLabel.setGravity(Gravity.CENTER);playLabel.setMaxLines(1);
         playLabel.setEllipsize(TextUtils.TruncateAt.END);
-        LinearLayout.LayoutParams labelLp=new LinearLayout.LayoutParams(-2,-2);labelLp.leftMargin=dp(8);play.addView(playLabel,labelLp);
-        playButton=play;play.setMinimumHeight(dp(48));play.setFocusable(true);
+        LinearLayout.LayoutParams labelLp=new LinearLayout.LayoutParams(-2,-2);labelLp.leftMargin=dp(tv?12:8);play.addView(playLabel,labelLp);
+        playButton=play;play.setMinimumHeight(dp(tv?60:48));play.setFocusable(true);
         play.setOnClickListener(v->startDetailPlayback(name,false));
         head.addView(play,new LinearLayout.LayoutParams(0,-2,1f));
+        content.addView(head,marginTop(tv?0:16));
+    }
 
-        content.addView(head,marginTop(16));
-
+    private void buildActionRow(LinearLayout content,boolean tv) {
         LinearLayout actions=row();
-        LinearLayout fav=detailShortcut("收藏",new DetailIcons(DetailIcons.HEART,Ui.TEXT),this::toggleFav);
-        favGlyph=shortcutGlyph(fav);favLabel=(TextView)fav.getChildAt(1);
-        LinearLayout watched=detailShortcut("已观看",new DetailIcons(DetailIcons.CHECK,Ui.TEXT),this::togglePlayed);
-        watchedGlyph=shortcutGlyph(watched);watchedLabel=(TextView)watched.getChildAt(1);
-        LinearLayout audio=detailShortcut("音轨",new PlayerIcons(this,PlayerIcons.AUDIO,Ui.TEXT,1.75f,20),this::showAudio);
+        favAction=detailShortcut("收藏",new DetailIcons(DetailIcons.HEART,Ui.TEXT),this::toggleFav);
+        favGlyph=shortcutGlyph(favAction);favLabel=(TextView)favAction.getChildAt(1);
+        watchedAction=detailShortcut("已观看",new DetailIcons(DetailIcons.CHECK,Ui.TEXT),this::togglePlayed);
+        watchedGlyph=shortcutGlyph(watchedAction);watchedLabel=(TextView)watchedAction.getChildAt(1);
+        audioAction=detailShortcut("音轨",new PlayerIcons(this,PlayerIcons.AUDIO,Ui.TEXT,1.75f,20),this::showAudio);
         boolean following=item!=null&&new TrackingStore(this).contains(server.id,item);
-        LinearLayout follow=detailShortcut(following?"已追更":"追更",new DetailIcons(following?DetailIcons.BELL_FILL:DetailIcons.BELL,following?Ui.ACCENT:Ui.TEXT),()->{
+        followAction=detailShortcut(following?"已追更":"追更",new DetailIcons(following?DetailIcons.BELL_FILL:DetailIcons.BELL,following?Ui.ACCENT:Ui.TEXT),()->{
             if(item==null)return;
             boolean on=new TrackingStore(this).toggle(server.id,item);
             if(followLabel!=null)followLabel.setText(on?"已追更":"追更");
             if(followGlyph!=null)followGlyph.setImageDrawable(new DetailIcons(on?DetailIcons.BELL_FILL:DetailIcons.BELL,on?Ui.ACCENT:Ui.TEXT));
             toast(on?"已加入追更":"已取消追更");
         });
-        followGlyph=shortcutGlyph(follow);followLabel=(TextView)follow.getChildAt(1);
-        for(LinearLayout action:new LinearLayout[]{fav,follow,watched,audio})actions.addView(action,new LinearLayout.LayoutParams(0,-2,1));
-        content.addView(actions,marginTop(14));updateToggles();updatePlayLabel();
+        followGlyph=shortcutGlyph(followAction);followLabel=(TextView)followAction.getChildAt(1);
+        for(LinearLayout action:new LinearLayout[]{favAction,followAction,watchedAction,audioAction})
+            actions.addView(action,new LinearLayout.LayoutParams(0,-2,1));
+        content.addView(actions,marginTop(tv?16:14));
     }
 
     // ------------------------------------------------ 播放前预选（版本 / 音轨）
@@ -517,14 +607,15 @@ public class DetailActivity extends TvActivity {
         // ---- 版本行
         versionBox = column();
         LinearLayout vRow = preselectRow();
+        versionRowView = vRow;
         ImageView vIcon = new ImageView(this);
         vIcon.setImageDrawable(new PlayerIcons(this, PlayerIcons.FILM, Ui.TEXT, 1.7f, 20));
         vRow.addView(vIcon, new LinearLayout.LayoutParams(dp(24), dp(24)));
         LinearLayout vText = column();
-        versionTitle = text("", 14f, true, "detail.body");
+        versionTitle = text("", TvUi.isTv(this) ? 17f : 14f, true, "detail.body");
         versionTitle.setMaxLines(1);
         versionTitle.setEllipsize(TextUtils.TruncateAt.END);
-        versionSubtitle = text("", 12f, false, "detail.caption");
+        versionSubtitle = text("", TvUi.isTv(this) ? 14f : 12f, false, "detail.caption");
         versionSubtitle.setTextColor(Ui.TEXT_DIM);
         versionSubtitle.setMaxLines(1);
         versionSubtitle.setEllipsize(TextUtils.TruncateAt.END);
@@ -546,6 +637,7 @@ public class DetailActivity extends TvActivity {
             versionExpanded = !versionExpanded;
             if (versionExpanded) audioExpanded = false;
             refreshPreselect();
+            focusPreselectToggle(versionExpanded, versionList, vRow);
         });
         vRow.setFocusable(true);
         UiStyle.protect(versionBox);
@@ -561,10 +653,11 @@ public class DetailActivity extends TvActivity {
         // ---- 音轨行
         audioBox = column();
         LinearLayout aRow = preselectRow();
+        audioRowView = aRow;
         ImageView aIcon = new ImageView(this);
         aIcon.setImageDrawable(new PlayerIcons(this, PlayerIcons.AUDIO, Ui.TEXT, 1.7f, 20));
         aRow.addView(aIcon, new LinearLayout.LayoutParams(dp(24), dp(24)));
-        audioLabel = text("音轨", 14f, false, "detail.body");
+        audioLabel = text("音轨", TvUi.isTv(this) ? 16f : 14f, false, "detail.body");
         audioLabel.setMaxLines(1);
         audioLabel.setEllipsize(TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(0, -2, 1f);
@@ -583,6 +676,7 @@ public class DetailActivity extends TvActivity {
             audioExpanded = !audioExpanded;
             if (audioExpanded) versionExpanded = false;
             refreshPreselect();
+            focusPreselectToggle(audioExpanded, audioList, aRow);
         });
         aRow.setFocusable(true);
         UiStyle.protect(audioBox);
@@ -596,13 +690,24 @@ public class DetailActivity extends TvActivity {
     private LinearLayout preselectRow() {
         LinearLayout row = row();
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setMinimumHeight(dp(58));
+        row.setMinimumHeight(dp(TvUi.isTv(this)?66:58));
         row.setPadding(dp(16), dp(10), dp(12), dp(10));
         row.setBackground(new android.graphics.drawable.RippleDrawable(
                 android.content.res.ColorStateList.valueOf(Ui.alpha(Ui.TEXT, 0.08f)),
                 Ui.round(android.graphics.Color.TRANSPARENT, dp(18)),
                 Ui.round(android.graphics.Color.WHITE, dp(18))));
         return row;
+    }
+
+    /** After expanding, land the remote on the first choice; on collapse, back on the row. */
+    private void focusPreselectToggle(boolean expanded,LinearLayout list,View header) {
+        if (!TvUi.isTv(this)) return;
+        if (expanded && list != null && list.getChildCount() > 0) {
+            final View first = list.getChildAt(0);
+            first.post(first::requestFocus);
+        } else if (header != null) {
+            header.post(header::requestFocus);
+        }
     }
 
     /** 绑定某个媒体条目的版本与音轨；条目没有 MediaSources 时后台补一次 PlaybackInfo。 */
@@ -714,6 +819,7 @@ public class DetailActivity extends TvActivity {
         versionExpanded = false;
         refreshPreselect();
         updatePlayLabel();
+        refocusPreselect(versionRowView);
     }
 
     private void selectAudio(int index) {
@@ -721,6 +827,12 @@ public class DetailActivity extends TvActivity {
         selectedAudio = index;
         audioExpanded = false;
         refreshPreselect();
+        refocusPreselect(audioRowView);
+    }
+
+    /** The choice list collapses after a pick; put the remote back on the row that owns it. */
+    private void refocusPreselect(View header) {
+        if (TvUi.isTv(this) && header != null) header.post(header::requestFocus);
     }
 
     /** 这一版是不是杜比视界片源（Hills 也会在版本列表里标出来）。 */
@@ -800,6 +912,7 @@ public class DetailActivity extends TvActivity {
     /** 刷新两行摘要与展开列表。 */
     private void refreshPreselect() {
         if (preselectCard == null) return;
+        boolean tv=TvUi.isTv(this);
         boolean hasSource = !mediaSources.isEmpty();
         preselectCard.setVisibility(hasSource ? View.VISIBLE : View.GONE);
         if (!hasSource) return;
@@ -854,11 +967,11 @@ public class DetailActivity extends TvActivity {
                 line.addView(check, clp);
                 LinearLayout texts = column();
                 line.addView(texts, new LinearLayout.LayoutParams(0, -2, 1f));
-                TextView title = text(sourceHeading(s, i), 13.5f, true, "detail.body");
+                TextView title = text(sourceHeading(s, i), tv ? 15f : 13.5f, true, "detail.body");
                 title.setTextColor(on ? Ui.ACCENT : Ui.TEXT);
                 title.setMaxLines(2);
                 texts.addView(title, new LinearLayout.LayoutParams(-1, -2));
-                TextView sub = text(sourceSummary(s), 11.5f, false, "detail.caption");
+                TextView sub = text(sourceSummary(s), tv ? 13f : 11.5f, false, "detail.caption");
                 sub.setTextColor(Ui.TEXT_DIM);
                 sub.setMaxLines(2);
                 texts.addView(sub, marginTop(3));
@@ -890,7 +1003,7 @@ public class DetailActivity extends TvActivity {
                 LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(dp(18), dp(18));
                 clp.rightMargin = dp(10);
                 row.addView(check, clp);
-                TextView label = text(audioSummary(st), 13.5f, false, "detail.body");
+                TextView label = text(audioSummary(st), tv ? 15f : 13.5f, false, "detail.body");
                 label.setTextColor(on ? Ui.ACCENT : Ui.TEXT);
                 label.setMaxLines(2);
                 row.addView(label, new LinearLayout.LayoutParams(0, -2, 1f));
@@ -900,9 +1013,35 @@ public class DetailActivity extends TvActivity {
             }
             UiStyle.applyTree(audioList, "detail");
         }
+        if (tv) {
+            // The lists are rebuilt on every expand/selection; decorate the fresh rows so the
+            // D-pad can reach them and every row gets the same focus ring as the rest of TV UI.
+            TvUi.decorate(versionList);
+            TvUi.decorate(audioList);
+        }
     }
 
     private LinearLayout detailShortcut(String label,android.graphics.drawable.Drawable drawable,Runnable click) {
+        if (TvUi.isTv(this)) {
+            // TV actions use a 10-foot capsule with its own focus plate. The icon is left
+            // untouched on purpose: favourite/watched/follow carry an on/off colour that a
+            // shared icon tint would erase on the next focus move.
+            LinearLayout cell=row();cell.setGravity(Gravity.CENTER);cell.setPadding(dp(12),dp(8),dp(12),dp(8));
+            cell.setMinimumHeight(dp(60));
+            FrameLayout tile=new FrameLayout(this);
+            ImageView glyph=new ImageView(this);glyph.setImageDrawable(drawable);
+            tile.addView(glyph,new FrameLayout.LayoutParams(dp(24),dp(24),Gravity.CENTER));
+            LinearLayout.LayoutParams iconLp=new LinearLayout.LayoutParams(dp(28),dp(28));
+            cell.addView(tile,iconLp);
+            TextView name=text(label,15,false,"detail.caption");name.setGravity(Gravity.CENTER_VERTICAL);
+            name.setTextColor(Theme.get().text);name.setMaxLines(1);name.setEllipsize(TextUtils.TruncateAt.END);
+            LinearLayout.LayoutParams nameLp=new LinearLayout.LayoutParams(-2,-2);nameLp.leftMargin=dp(8);
+            cell.addView(name,nameLp);
+            paintTvAction(cell,name,false);
+            cell.setOnFocusChangeListener((v,focused)->paintTvAction(cell,name,focused));
+            cell.setOnClickListener(v->click.run());cell.setFocusable(true);UiStyle.protect(cell);
+            return cell;
+        }
         LinearLayout cell=column();cell.setGravity(Gravity.CENTER_HORIZONTAL);cell.setPadding(dp(2),dp(4),dp(2),dp(4));
         FrameLayout tile=new FrameLayout(this);glass(tile,13f);
         ImageView glyph=new ImageView(this);glyph.setImageDrawable(drawable);
@@ -910,6 +1049,24 @@ public class DetailActivity extends TvActivity {
         TextView name=text(label,11,false,"detail.caption");name.setGravity(Gravity.CENTER);name.setTextColor(Ui.TEXT);name.setMaxLines(2);cell.addView(name,marginTop(6));
         cell.setOnClickListener(v->click.run());cell.setFocusable(true);UiStyle.protect(cell);
         return cell;
+    }
+
+    /** Focus plate for a TV action capsule; background and label only, never the icon tint. */
+    private void paintTvAction(LinearLayout cell,TextView label,boolean focused){
+        Theme theme=Theme.get();
+        GradientDrawable shape=new GradientDrawable();
+        shape.setShape(GradientDrawable.RECTANGLE);
+        // Same capsule read as TvUi.paintCapsule: clamp the pill radius to the real short edge
+        // and keep an unfocused plate visible instead of melting into the hero artwork.
+        int shortSide=Math.min(cell.getWidth(),cell.getHeight());
+        float radius=shortSide>0?Math.min(Ui.dp(this,theme.pillRadius),shortSide/2f):Ui.dp(this,28);
+        shape.setCornerRadius(radius);
+        if(focused){shape.setColor(theme.card);shape.setStroke(Math.max(2,dp(2)),theme.accent);}
+        else {shape.setColor(Ui.alpha(theme.card,.72f));shape.setStroke(Math.max(1,dp(1)),theme.line);}
+        cell.setBackground(shape);
+        if(label!=null)label.setTextColor(focused?theme.text:theme.textDim);
+        if(focused)cell.animate().scaleX(1.03f).scaleY(1.03f).setDuration(120).start();
+        else {cell.animate().cancel();cell.setScaleX(1f);cell.setScaleY(1f);}
     }
     private ImageView shortcutGlyph(LinearLayout cell){return (ImageView)((FrameLayout)cell.getChildAt(0)).getChildAt(0);}
     private RippleDrawable detailRipple(int base,int ink,int radius){
@@ -1556,7 +1713,14 @@ public class DetailActivity extends TvActivity {
         }
         head.addView(text("剧集",17,true,"detail.title"),marginTop(22));
 
-        for(int i=0;i<episodes.size();i++)head.addView(seasonRow(episodes.get(i),i,side,dialog,token,season),marginTop(i==0?10:9));
+        View firstRow=null,chosenRow=null;
+        for(int i=0;i<episodes.size();i++) {
+            JSONObject ep=episodes.get(i);
+            View row=seasonRow(ep,i,side,dialog,token,season);
+            head.addView(row,marginTop(i==0?10:9));
+            if(firstRow==null)firstRow=row;
+            if(chosenRow==null&&mediaId(ep).equals(selectedEpisodeId))chosenRow=row;
+        }
         UiStyle.applyTree(page,"detail");
         for(Map.Entry<View,Float> entry:glassTargets.entrySet())frosted(entry.getKey(),entry.getValue());
 
@@ -1568,6 +1732,17 @@ public class DetailActivity extends TvActivity {
         // No in-page back button: the system back gesture/key closes this page, and a
         // floating circle over the artwork only covered the poster.
         view.setPadding(0,0,0,safeBottom);
+        if (TvUi.isTv(this)) {
+            // Opening the season page is a navigation step: remember the trigger so Back can
+            // return there, and put the remote on the current episode (or the first one).
+            seasonReturnFocus=allEpisodesButton;
+            TvUi.decorate(page);
+            final View target=chosenRow!=null?chosenRow:firstRow;
+            final FrameLayout sheet=page;
+            if(target!=null)target.post(()->{
+                if(episodeSheet==sheet&&target.isShown())target.requestFocus();
+            });
+        }
     }
 
     private View seasonRow(final JSONObject ep,final int position,int side,final FrameLayout dialog,
@@ -1580,7 +1755,8 @@ public class DetailActivity extends TvActivity {
         line.setFocusable(true);
 
         int screen=getResources().getDisplayMetrics().widthPixels;
-        int thumb=Math.max(dp(120),Math.round((screen-2*(side+dp(8)))*.40f));
+        boolean tv=TvUi.isTv(this);
+        int thumb=Math.max(dp(120),Math.round((screen-2*(side+dp(8)))*(tv?.28f:.40f)));
         FrameLayout picture=new FrameLayout(this);
         picture.setBackground(Ui.round(Ui.BG_ELEV,dp(10)));picture.setClipToOutline(true);
         line.addView(picture,new LinearLayout.LayoutParams(thumb,Math.round(thumb*9f/16f)));
@@ -1623,15 +1799,16 @@ public class DetailActivity extends TvActivity {
         LinearLayout info=column();
         info.setPadding(dp(11),dp(2),0,0);
         line.addView(info,new LinearLayout.LayoutParams(0,-2,1f));
-        TextView title=text(episodeTitle(ep,position),14,true,"detail.body");
+        TextView title=text(episodeTitle(ep,position),tv?18:14,true,"detail.body");
         title.setMaxLines(2);title.setEllipsize(TextUtils.TruncateAt.END);info.addView(title);
         String overview=ep.optString("Overview","").trim();
         if(!overview.isEmpty()&&!"null".equalsIgnoreCase(overview)){
-            TextView summary=text(overview,12,false,"detail.body");summary.setTextColor(Ui.TEXT);
-            summary.setMaxLines(3);summary.setEllipsize(TextUtils.TruncateAt.END);
+            TextView summary=text(overview,tv?15:12,false,"detail.body");summary.setTextColor(Ui.TEXT);
+            summary.setMaxLines(tv?2:3);summary.setEllipsize(TextUtils.TruncateAt.END);
             summary.setLineSpacing(dp(1),1.05f);info.addView(summary,marginTop(5));
         }
         line.setOnClickListener(v->chooseSeasonEpisode(ep,dialog,token,season));
+        line.setTag(mediaId(ep));
         line.setContentDescription(episodeTitle(ep,position)+"，选择这一集");
         return line;
     }
@@ -1647,6 +1824,9 @@ public class DetailActivity extends TvActivity {
         episodeSheet=null;
         ViewGroup parent=(ViewGroup)page.getParent();
         if(parent!=null)parent.removeView(page);
+        View back=seasonReturnFocus;
+        seasonReturnFocus=null;
+        if(back!=null&&TvUi.isTv(this)&&back.isAttachedToWindow())back.post(back::requestFocus);
     }
     private void selectEpisode(JSONObject ep,boolean bringIntoView) {
         if(ep==null)return;
@@ -1669,6 +1849,17 @@ public class DetailActivity extends TvActivity {
     private void paintEpisodeRail(boolean bringIntoView) {
         int oldX=episodeScroller==null?0:episodeScroller.getScrollX();
         int index=Math.max(0,episodeRows.indexOf(selectedEpisode));
+        // A rebuild replaces every card. Remember which item owned focus so the remote stays
+        // on the same episode instead of dropping to the page root.
+        String keepTag="";
+        View focus=stage==null?null:stage.findFocus();
+        if(focus!=null&&episodeHolder!=null&&isDescendant(episodeHolder,focus)) {
+            View cursor=focus;
+            while(cursor!=null) {
+                if(cursor.getTag() instanceof String) {keepTag=(String)cursor.getTag();break;}
+                cursor=cursor.getParent() instanceof View?(View)cursor.getParent():null;
+            }
+        }
         firstEpisodeCard=index/EPISODE_PREVIEW_LIMIT*EPISODE_PREVIEW_LIMIT;
         episodeHolder.removeAllViews();episodeFrames.clear();
         LinearLayout rail=row();int width=detailRailWidth(.66f,306);
@@ -1682,12 +1873,38 @@ public class DetailActivity extends TvActivity {
         updateEpisodeHighlight();
         if(bringIntoView)scrollToSelectedEpisode();
         else if(oldX>0){final int token=loadToken;final HorizontalScrollView bound=episodeScroller;bound.post(()->{if(active(token)&&bound==episodeScroller)bound.scrollTo(oldX,0);});}
+        if(!keepTag.isEmpty()) {
+            for(View card:episodeFrames) if(keepTag.equals(card.getTag())) {
+                final View target=card;target.post(target::requestFocus);break;
+            }
+        } else if(TvUi.isTv(this)&&selectedEpisode!=null) {
+            // Selecting an episode from the full-season sheet rebuilds the rail after the
+            // sheet is gone; the sheet's return-focus target is already detached by then.
+            // If nothing else owns focus, land on the now-current card instead of losing the
+            // remote on the page root.
+            final String selectedTag=mediaId(selectedEpisode);
+            if(stage!=null) stage.post(()->{
+                if(stage==null||stage.findFocus()!=null) return;
+                for(View card:episodeFrames) if(selectedTag.equals(card.getTag())) {card.requestFocus();break;}
+            });
+        }
         UiStyle.applyTree(episodeHolder,"detail");
+    }
+
+    private static boolean isDescendant(ViewGroup ancestor,View view) {
+        if(ancestor==null||view==null) return false;
+        View cursor=view;
+        while(cursor!=null) {
+            if(cursor==ancestor) return true;
+            cursor=cursor.getParent() instanceof View?(View)cursor.getParent():null;
+        }
+        return false;
     }
     private String episodeTitle(JSONObject ep,int position) {
         return "Episode".equals(ep.optString("Type"))?DetailPresentation.episodeTitle(ep,position):DetailData.name(ep,"未命名");
     }
     private View episodeCard(JSONObject ep,int position,int width) {
+        boolean tv=TvUi.isTv(this);
         LinearLayout line=column();line.setPadding(dp(8),dp(8),dp(8),dp(11));
         GlassButton.apply(line,12f);glass(line,12f);UiStyle.protect(line);line.setFocusable(true);
         FrameLayout still=new FrameLayout(this);still.setBackground(Ui.round(Ui.BG_ELEV,dp(10)));still.setClipToOutline(true);
@@ -1723,13 +1940,13 @@ public class DetailActivity extends TvActivity {
             progress.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             still.addView(progress,new FrameLayout.LayoutParams(-1,dp(4),Gravity.BOTTOM));
         }
-        TextView title=text(name,14,true,"detail.body");title.setSingleLine(true);title.setEllipsize(TextUtils.TruncateAt.END);
+        TextView title=text(name,tv?18:14,true,"detail.body");title.setSingleLine(true);title.setEllipsize(TextUtils.TruncateAt.END);
         line.addView(title,marginTop(10));
         String meta=DetailPresentation.episodeMeta(ep);
-        if(!meta.isEmpty()){TextView info=text(meta,11,false,"detail.caption");info.setTextColor(Ui.TEXT);line.addView(info,marginTop(5));}
+        if(!meta.isEmpty()){TextView info=text(meta,tv?13:11,false,"detail.caption");info.setTextColor(Ui.TEXT);line.addView(info,marginTop(5));}
         String overview=ep.optString("Overview","").trim();
         if(!overview.isEmpty()&&!"null".equals(overview)){
-            TextView summary=text(overview,12,false,"detail.body");summary.setTextColor(Ui.TEXT);
+            TextView summary=text(overview,tv?14:12,false,"detail.body");summary.setTextColor(Ui.TEXT);
             summary.setMaxLines(2);summary.setEllipsize(TextUtils.TruncateAt.END);summary.setLineSpacing(dp(2),1f);
             line.addView(summary,marginTop(6));
         }
@@ -1757,13 +1974,20 @@ public class DetailActivity extends TvActivity {
     }
     private int detailRailWidth(float fraction,int maxDp) {
         int screen=stage.getWidth()>0?stage.getWidth():getResources().getDisplayMetrics().widthPixels;
+        float density=getResources().getDisplayMetrics().density;
+        if(TvUi.isTv(this)) {
+            int tvBody=TvDetailLayout.bodyWidth(screen,getResources().getDisplayMetrics().heightPixels,density);
+            return Math.max(1,Math.min(screen-dp(36),TvDetailLayout.episodeRailWidth(tvBody,density)));
+        }
         int body=Math.min(DetailLayout.bodyWidth(screen),Math.max(1,screen-dp(36)));
         return Math.max(1,Math.min(body,Math.max(dp(155),Math.min(dp(maxDp),Math.round(body*fraction)))));
     }
     private TextView compactAction(String label,Runnable action) {
-        TextView button=text(label,12,true,"detail.body");button.setGravity(Gravity.CENTER);
-        button.setPadding(dp(12),dp(7),dp(12),dp(7));button.setMinHeight(dp(44));button.setFocusable(true);
-        glass(button,11f);
+        boolean tv=TvUi.isTv(this);
+        TextView button=text(label,tv?14:12,true,"detail.body");button.setGravity(Gravity.CENTER);
+        button.setPadding(dp(tv?16:12),dp(tv?10:7),dp(tv?16:12),dp(tv?10:7));
+        button.setMinHeight(dp(tv?48:44));button.setFocusable(true);
+        glass(button,tv?14f:11f);
         button.setOnClickListener(v->action.run());UiStyle.protect(button);return button;
     }
     private void buildLinks(LinearLayout content,JSONObject j) {

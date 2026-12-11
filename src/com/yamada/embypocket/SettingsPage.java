@@ -28,15 +28,19 @@ import java.util.List;
 
 /** Compact setting groups. Audio, subtitle and danmaku live inside the playback group. */
 public final class SettingsPage extends FrameLayout {
-    public interface Host { void setDay(boolean day); }
-    private float switchStart = Float.NaN;
     /** Nested rows shown inside the playback group. */
     private static final String[] SUB_KEYS={"audio","subtitle","danmaku","exo","mpv"};
     private static final String[] SUB_NAMES={"音频","字幕","弹幕","EXO 播放设置","MPV 播放设置"};
     private static final int[] SUB_COLORS={0xff468cac,0xff4eaa73,0xffc09531,0xff5b7fc7,0xff9a6ac4};
     private final Activity activity;
-    private final Host host;
+    private final boolean television;
+    private final android.util.SparseArray<String> tvFocusByGroup=new android.util.SparseArray<>();
+    private final android.util.SparseIntArray tvScrollByGroup=new android.util.SparseIntArray();
+    private int builtGroup=-1,tvLayoutWidth=-1,tvBuildGeneration;
+    private boolean tvResizePosted,tvRequestFocus,tvDeferredFocus,traktListening;
+    private String tvRequestedTag,tvDeferredTag;
     private final List<Glass.Panel> panels=new ArrayList<>();
+    private Theme boundTheme=Theme.get();
     private View backdrop;
     private ScrollView scroll;
     /** -1 root list, 0 playback container, >0 placeholder index inside the playback group. */
@@ -49,48 +53,87 @@ public final class SettingsPage extends FrameLayout {
     private boolean sourcesOpen;
     private DanmakuSourcesPage sourcesPage;
 
-    public SettingsPage(Activity activity,Host host) {
+    public SettingsPage(Activity activity) {
         super(activity);
-        if(host==null)throw new IllegalArgumentException("Settings requires a navigation host");
-        this.activity=activity;this.host=host;
+        this.activity=activity;this.television=TvUi.isTv(activity);
+        if(television){setClipChildren(false);setClipToPadding(false);setDescendantFocusability(FOCUS_AFTER_DESCENDANTS);setFocusable(false);}
         UiStyle.protect(this);
         build();
     }
     private int dp(float value){return Ui.dp(activity,value);}
     private TextView text(String value,float size,int color,boolean title){
         TextView v=new TextView(activity);v.setText(value);v.setTextColor(color);
-        v.setTextSize(size*Math.max(.8f,Math.min(1.35f,Theme.get().style.fontScale)));
+        // Couch typography is explicit, not a side effect of the user's phone font preset.
+        float resolved=television?(size>=24?28:size>=15?18:14):size*Math.max(.8f,Math.min(1.35f,Theme.get().style.fontScale));
+        v.setTextSize(resolved);
         v.setTypeface(UiStyle.typeface(activity,title));v.setIncludeFontPadding(false);return v;
     }
-    private void openSources(){sourcesOpen=true;sourcesPage=null;build();}
+    private void openSources(){
+        if(released)return;
+        if(television){
+            if(scroll!=null)tvScrollByGroup.put(group,scroll.getScrollY());
+            String tag=TvSettingsFocus.semantic(findFocus(),this);if(tag!=null)tvFocusByGroup.put(group,tag);
+            tvRequestFocus=true;
+        }
+        sourcesOpen=true;sourcesPage=null;build();
+    }
+    private void returnFromSources(){
+        sourcesOpen=false;sourcesPage=null;
+        if(television){tvRequestFocus=true;tvRequestedTag="tv.settings.option."+group+".弹幕 API";tvDeferredFocus=false;}
+        build();
+    }
 
     private void build(){
+        if(released)return;
+        boundTheme=Theme.get();
+        final boolean hadPageFocus=television && hasFocus();
+        if(television && scroll!=null && !sourcesOpen){
+            tvScrollByGroup.put(builtGroup,scroll.getScrollY());
+            String previous=TvSettingsFocus.semantic(findFocus(),this);
+            if(previous!=null)tvFocusByGroup.put(builtGroup,previous);
+        }
+        final boolean moveFocus=television && (hadPageFocus || tvRequestFocus || tvDeferredFocus);
+        final String restoreTag=tvRequestedTag!=null?tvRequestedTag:(tvDeferredFocus && tvDeferredTag!=null?tvDeferredTag:tvFocusByGroup.get(group));
+        tvDeferredFocus=moveFocus;tvDeferredTag=restoreTag;
+        tvRequestFocus=false;tvRequestedTag=null;
+        final int generation=++tvBuildGeneration;
+        builtGroup=group;
+        if(television)tvLayoutWidth=getWidth();
         if(sourcesOpen){
-            for(Glass.Panel p:panels)p.setBackdrop(null);
-            removeAllViews();panels.clear();setBackgroundColor(Ui.pageSurface());
-            if(sourcesPage==null)sourcesPage=new DanmakuSourcesPage(activity,()->{sourcesOpen=false;sourcesPage=null;build();});
-            if(backdrop!=null)sourcesPage.setBackdrop(backdrop);
-            addView(sourcesPage,new FrameLayout.LayoutParams(-1,-1));
-            sourcesPage.reload();return;
+            boolean alreadyAttached=sourcesPage!=null && sourcesPage.getParent()==this;
+            if(!alreadyAttached){
+                for(Glass.Panel p:panels)p.setBackdrop(null);
+                removeAllViews();panels.clear();traktStatus=null;traktLogout=null;setBackgroundColor(Ui.pageSurface());
+                if(sourcesPage==null)sourcesPage=new DanmakuSourcesPage(activity,this::returnFromSources);
+                if(backdrop!=null)sourcesPage.setBackdrop(backdrop);
+                addView(sourcesPage,new FrameLayout.LayoutParams(-1,-1));
+            }
+            sourcesPage.reload();
+            if(television && moveFocus && !alreadyAttached){
+                final DanmakuSourcesPage target=sourcesPage;
+                target.post(()->{if(released || target!=sourcesPage || generation!=tvBuildGeneration)return;
+                    ArrayList<View> focusables=target.getFocusables(View.FOCUS_FORWARD);
+                    if(!focusables.isEmpty())focusables.get(0).requestFocus();});
+            }
+            tvDeferredFocus=false;tvDeferredTag=null;return;
         }
         for(Glass.Panel p:panels)p.setBackdrop(null);
         removeAllViews();panels.clear();setBackgroundColor(Ui.pageSurface());
+        traktStatus=null;traktLogout=null;memoRow=null;memoHint=null;
         scroll=new ScrollView(activity);scroll.setFillViewport(true);scroll.setVerticalScrollBarEnabled(false);
+        scroll.setDescendantFocusability(FOCUS_AFTER_DESCENDANTS);
+        if(television){scroll.setClipChildren(false);scroll.setClipToPadding(false);scroll.setFocusable(false);}
         LinearLayout content=new LinearLayout(activity);content.setOrientation(LinearLayout.VERTICAL);
-        int pad=Math.max(dp(18),Ui.pagePad(activity))
-                + LayoutConfig.sideInset(activity, activity.getResources().getDisplayMetrics().widthPixels);
-        content.setPadding(pad,dp(20),pad,dp(28));
-        if(group<0){
+        // Only this page's measured container width participates in its horizontal geometry.
+        int pageWidth=Math.max(0,getWidth());
+        int pad=television?TvLayout.pagePadding(activity,pageWidth):Math.max(dp(18),Ui.pagePad(activity))+LayoutConfig.sideInset(activity,pageWidth);
+        content.setPadding(pad,dp(television?28:20),pad,dp(television?36:28));
+        if(television && group<0){
+            buildTvDashboard(content,pageWidth);
+        }else if(group<0){
             TextView heading=text("设置",25,Ui.TEXT,true);
             LinearLayout.LayoutParams title=new LinearLayout.LayoutParams(-1,-2);title.bottomMargin=dp(22);content.addView(heading,title);
-            LumenSwitch lumen=new LumenSwitch(activity,UiStyle.isLumenDay(activity),switchStart,(day,from)->{
-                if(released)return;
-                // The host refreshes this tree once. Continue settling from the release position.
-                switchStart=from;
-                try { host.setDay(day); } finally { switchStart=Float.NaN; }
-            });
-            lumen.phase=v->{if(!released && activity instanceof MainActivity){LumenPreview.apply(this,(MainActivity)activity,v);for(Glass.Panel panel:panels)panel.refresh();}};
-            addRootRow(content,"主题",lumen);
+            addRootRow(content,"主题",themeSwitch());
             addRow(content,"themestyle","主题风格 · "+Theme.labelOf(Theme.preset(activity)),Ui.ACCENT,this::pickThemePreset);
             String fontNow = FontStore.path(activity).isEmpty() ? "系统默认" : FontStore.name(activity);
             addRow(content,"fontfile","自定义字体 · "+fontNow,0xff7fd1a8,this::pickFont);
@@ -99,6 +142,8 @@ public final class SettingsPage extends FrameLayout {
             addBackupRow(content);
             addTraktRow(content);
         }else if(group==0){
+            // Playback is a real subpage too: give D-pad and touch users a visible way out.
+            content.addView(header("播放设置"),headerParams());
             // The only place the default player is chosen: a pinned core applies to every new
             // playback, "自动" keeps following the device (mpv when bundled, else ExoPlayer).
             addRow(content,"player","首选播放器 · "+PlayerActivity.coreDefaultLabel(),Ui.ACCENT,this::pickDefaultPlayer);
@@ -107,12 +152,12 @@ public final class SettingsPage extends FrameLayout {
             // Core-agnostic: the preloaded bytes are served through the loopback proxy, so
             // whichever core is chosen (EXO or MPV) starts the next episode from disk.
             addRow(content,"seekstyle","进度条样式 · "+SeekSkin.label(activity),0xff4eaa73,this::pickSeekStyle);
-            addRow(content,"herotrailer","首页轮播 · "+(HomePage.prefsTrailers(activity)?"预告片":"封面"),0xff9a6ac4,this::pickHeroMode);
-            if(HomePage.prefsTrailers(activity)){
-                addRow(content,"heromute","预告片声音 · "+(HomePage.prefsTrailersMuted(activity)?"静音":"开启"),0xff9a6ac4,this::toggleTrailerMute);
+            // These 3-D motion preferences belong to the legacy phone shelves; the TV layout
+            // uses the reference fixed-card rail, so do not advertise toggles with no TV effect.
+            if(!television){
+                addRow(content,"resumedepth","继续观看动效 · "+(HomePage.prefsResumeDepth(activity)?"立体卡片":"平滑滑动"),0xff9a6ac4,this::pickResumeDepth);
+                addRow(content,"librarydeck","媒体库动效 · "+(HomePage.prefsLibraryDeck(activity)?"立体堆叠":"平铺卡片"),0xff9a6ac4,this::pickLibraryDeck);
             }
-            addRow(content,"resumedepth","继续观看动效 · "+(HomePage.prefsResumeDepth(activity)?"立体卡片":"平滑滑动"),0xff9a6ac4,this::pickResumeDepth);
-            addRow(content,"librarydeck","媒体库动效 · "+(HomePage.prefsLibraryDeck(activity)?"立体堆叠":"平铺卡片"),0xff9a6ac4,this::pickLibraryDeck);
             addRow(content,"trailerstrict","预告片匹配 · "+(TrailerPick.strictCjk(activity)?"严格（中文只用豆瓣）":"宽松（允许 YouTube 兜底）"),0xff9a6ac4,this::pickTrailerStrict);
             addRow(content,"detailtrailer","详情页预告片 · "+(DetailActivity.detailTrailers(activity)?"开":"关"),0xff5b8fb8,this::toggleDetailTrailer);
             for(int i=0;i<SUB_KEYS.length;i++){
@@ -144,34 +189,118 @@ public final class SettingsPage extends FrameLayout {
             }
         }
         scroll.addView(content,new ScrollView.LayoutParams(-1,-2));addView(scroll,new FrameLayout.LayoutParams(-1,-1));
-        final ScrollView target=scroll;final int position=group<0?listScroll:0;
-        target.post(()->{if(!released&&target==scroll)target.scrollTo(0,position);});
+        final ScrollView target=scroll;final int position=television?tvScrollByGroup.get(group,0):(group<0?listScroll:0);
+        if(television){
+            TvSettingsFocus.prepare(content,"group."+group);
+            if(group<0)TvSettingsFocus.linkVerticalList(content);
+        }
+        target.post(()->{
+            if(released || target!=scroll || generation!=tvBuildGeneration)return;
+            target.scrollTo(0,position);
+            if(!moveFocus)return; // Building the root never takes focus away from the TV rail.
+            if(!isAttachedToWindow()){tvDeferredFocus=true;tvDeferredTag=restoreTag;return;}
+            restoreTvFocus(restoreTag);
+            tvDeferredFocus=false;tvDeferredTag=null;
+        });
     }
+
+    // View-only handoff when the settings rows are rebuilt in a new palette. This phase is
+    // never a theme state: only the switch thumb animates, while every page commits together.
+    private float themeSwitchPhase = Float.NaN;
+
+    private LumenSwitch themeSwitch() {
+        return new LumenSwitch(activity, Theme.get().day, themeSwitchPhase, (day, phase) -> {
+            if (released) return;
+            themeSwitchPhase = phase;
+            try {
+                ThemeUiDispatcher.setLumenDay(activity, day);
+            } finally {
+                themeSwitchPhase = Float.NaN;
+            }
+        });
+    }
+
+    /** One vertical settings list: no cross-column navigation or nested category cards. */
+    private void buildTvDashboard(LinearLayout content,int pageWidth){
+        TextView title=text("设置",28,Ui.TEXT,true);
+        content.addView(title,new LinearLayout.LayoutParams(-1,-2));
+        TextView description=text("上下选择设置，按确认键进入",14,Ui.TEXT_DIM,false);
+        LinearLayout.LayoutParams intro=new LinearLayout.LayoutParams(-1,-2);
+        intro.topMargin=dp(8);intro.bottomMargin=dp(20);content.addView(description,intro);
+        addRootRow(content,"主题",themeSwitch());
+        addRow(content,"themestyle","主题风格 · "+Theme.labelOf(Theme.preset(activity)),Ui.ACCENT,this::pickThemePreset);
+        String fontNow=FontStore.path(activity).isEmpty()?"系统默认":FontStore.name(activity);
+        addRow(content,"fontfile","自定义字体 · "+fontNow,0xff7fd1a8,this::pickFont);
+        addRootRow(content,"播放",null);
+        addBackupRow(content);
+        addTraktRow(content);
+    }
+
+    private void restoreTvFocus(String tag){
+        if(!television || released)return;
+        View target=TvSettingsFocus.find(this,tag);
+        if(target==null && group>=0)target=TvSettingsFocus.find(this,"tv.settings.back."+group);
+        if(target==null && group<0)target=TvSettingsFocus.find(this,"tv.settings.root.theme");
+        if(target!=null){target.requestFocus();TvSettingsFocus.reveal(target);}
+    }
+
+    @Override public void requestChildFocus(View child,View focused){
+        super.requestChildFocus(child,focused);
+        if(!television || focused==null)return;
+        String tag=TvSettingsFocus.semantic(focused,this);
+        if(tag!=null)tvFocusByGroup.put(group,tag);
+        focused.post(()->{if(!released && focused.hasFocus())TvSettingsFocus.reveal(focused);});
+    }
+
+    @Override protected void onSizeChanged(int w,int h,int oldw,int oldh){
+        super.onSizeChanged(w,h,oldw,oldh);
+        if(!television || released || w<=0 || w==tvLayoutWidth || tvResizePosted)return;
+        tvResizePosted=true;
+        post(()->{tvResizePosted=false;if(!released && getWidth()>0 && getWidth()!=tvLayoutWidth){if(sourcesOpen)tvLayoutWidth=getWidth();else build();}});
+    }
+
     private LinearLayout header(String title){
         LinearLayout header=new LinearLayout(activity);header.setGravity(Gravity.CENTER_VERTICAL);
-        View back=new Arrow(activity,true);back.setContentDescription(group>0?"返回播放":"返回设置");back.setFocusable(true);back.setOnClickListener(v->back());
-        header.addView(back,new LinearLayout.LayoutParams(dp(48),dp(48)));
+        View back;
+        if(television){
+            TextView button=text(group>0?"‹ 返回播放":"‹ 返回设置",17,Ui.TEXT,false);button.setGravity(Gravity.CENTER);
+            button.setPadding(dp(12),0,dp(12),0);button.setBackground(Ui.roundStroke(Ui.alpha(Ui.CARD,.6f),dp(14),Math.max(1,dp(1)),Ui.LINE));back=button;
+            TvSettingsFocus.tag(back,"back."+group);
+        }else back=new Arrow(activity,true);
+        back.setContentDescription(group>0?"返回播放":"返回设置");back.setFocusable(true);back.setOnClickListener(v->back());
+        LinearLayout.LayoutParams backLp=new LinearLayout.LayoutParams(dp(television?136:48),dp(television?64:48));if(television)backLp.rightMargin=dp(20);header.addView(back,backLp);
         TextView label=text(title,24,Ui.TEXT,true);header.addView(label,new LinearLayout.LayoutParams(0,-2,1f));
         return header;
     }
     private LinearLayout.LayoutParams headerParams(){
         LinearLayout.LayoutParams h=new LinearLayout.LayoutParams(-1,-2);h.bottomMargin=dp(24);return h;
     }
-    private void openPlayback(){if(released)return;listScroll=scroll.getScrollY();group=0;build();}
-    private void openPlaceholder(int index){if(released)return;group=index+1;build();}
+    private void openPlayback(){if(released)return;if(scroll!=null)listScroll=scroll.getScrollY();group=0;enterTvGroup();build();}
+    private void openPlaceholder(int index){if(released)return;group=index+1;enterTvGroup();build();}
+    private void enterTvGroup(){if(television){tvRequestFocus=true;tvRequestedTag="tv.settings.back."+group;tvScrollByGroup.put(group,0);}}
+    private android.graphics.drawable.Drawable settingRipple(){
+        int radius=television?dp(18):0;
+        return new RippleDrawable(ColorStateList.valueOf(Ui.alpha(Ui.TEXT,.08f)),
+                Ui.round(television?Ui.alpha(Ui.CARD,.82f):Color.TRANSPARENT,radius),
+                Ui.round(Color.WHITE,radius));
+    }
+
     private Glass.Panel panel(){
         Glass.Panel panel=new Glass.Panel(activity);panel.setSurfaceRadius(18);panel.applyTheme(Theme.get());
-        panel.setBackground(Ui.round(Color.TRANSPARENT,dp(18)));panel.setClipToOutline(true);
+        panel.setBackground(Ui.round(Color.TRANSPARENT,dp(18)));panel.setClipToOutline(!television);
+        if(television){panel.setClipChildren(false);panel.setClipToPadding(false);panel.setDescendantFocusability(FOCUS_AFTER_DESCENDANTS);}
         if(backdrop!=null)panel.setBackdrop(backdrop);panels.add(panel);return panel;
     }
     private LinearLayout settingRow(LinearLayout parent){
         LinearLayout row=new LinearLayout(activity);row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(14),dp(12),dp(14),dp(12));row.setMinimumHeight(dp(66));
+        row.setPadding(dp(television?18:14),dp(television?6:12),dp(television?18:14),dp(television?6:12));row.setMinimumHeight(dp(television?76:66));
         parent.addView(row,new LinearLayout.LayoutParams(-1,-2));return row;
     }
     private LinearLayout settingLabel(LinearLayout row,String title,String description){
         LinearLayout labels=new LinearLayout(activity);labels.setOrientation(LinearLayout.VERTICAL);
-        labels.addView(text(title,15,Ui.TEXT,false),new LinearLayout.LayoutParams(-1,-2));
+        if(television)TvSettingsFocus.tag(row,"option."+group+"."+title);
+        TextView titleView=text(title,15,Ui.TEXT,false);titleView.setMaxLines(television?3:Integer.MAX_VALUE);
+        labels.addView(titleView,new LinearLayout.LayoutParams(-1,-2));
         if(description!=null){
             TextView hint=text(description,12,Ui.TEXT_DIM,false);hint.setLineSpacing(dp(2),1f);
             LinearLayout.LayoutParams h=new LinearLayout.LayoutParams(-1,-2);h.topMargin=dp(5);labels.addView(hint,h);
@@ -183,7 +312,7 @@ public final class SettingsPage extends FrameLayout {
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,dp(1));lp.leftMargin=lp.rightMargin=dp(14);parent.addView(line,lp);
     }
     private TextView glassAction(String title){
-        TextView action=text(title,13,Ui.TEXT,false);action.setGravity(Gravity.CENTER);
+        TextView action=text(title,television?17:13,Ui.TEXT,false);action.setGravity(Gravity.CENTER);
         action.setPadding(dp(8),dp(10),dp(8),dp(10));action.setMinimumHeight(dp(42));
         action.setFocusable(true);GlassButton.apply(action,12);UiStyle.protect(action);return action;
     }
@@ -405,7 +534,20 @@ public final class SettingsPage extends FrameLayout {
                 commit.accept(raw);value.setText(render.apply(raw));liveAppearance();
             }
         });
-        LinearLayout.LayoutParams bp=new LinearLayout.LayoutParams(dp(150),dp(40));bp.leftMargin=dp(10);row.addView(bar,bp);
+        LinearLayout.LayoutParams bp=new LinearLayout.LayoutParams(dp(150),dp(40));bp.leftMargin=dp(10);
+        if(television){
+            // Put long explanations above the track, with a full-width remote focus target.
+            row.setOrientation(LinearLayout.VERTICAL);labels.setLayoutParams(new LinearLayout.LayoutParams(-1,-2));
+            bp=new LinearLayout.LayoutParams(-1,dp(64));bp.topMargin=dp(8);
+            bar.setKeyProgressIncrement(1);TvSettingsFocus.tag(bar,"slider."+group+"."+name);
+            bar.setOnKeyListener((view,key,event)->{
+                if(event.getAction()==KeyEvent.ACTION_UP && (key==KeyEvent.KEYCODE_DPAD_LEFT || key==KeyEvent.KEYCODE_DPAD_RIGHT)){
+                    int raw=min+bar.getProgress()*step;commit.accept(raw);value.setText(render.apply(raw));liveAppearance();
+                }
+                return false;
+            });
+        }
+        row.addView(bar,bp);
     }
 
     /**
@@ -778,24 +920,13 @@ public final class SettingsPage extends FrameLayout {
         });
     }
 
-    /** Detail hero: play the same clip the carousel uses for this show. */
+    /** Detail-page trailer playback is independent of the home shelves. */
     private void toggleDetailTrailer(){
         if(released)return;
         boolean next=!DetailActivity.detailTrailers(activity);
         DetailActivity.setDetailTrailers(activity,next);
         Toast.makeText(activity, next?"详情页会播放预告片":"详情页只显示封面", Toast.LENGTH_SHORT).show();
         build();
-    }
-
-    /** Home carousel: rotate artwork, or play each item's trailer and advance when it ends. */
-    private void pickHeroMode(){
-        if(released)return;
-        final String[] names={"封面轮播（默认）","预告片轮播（有预告片时自动播放）"};
-        int checked=HomePage.prefsTrailers(activity)?1:0;
-        GlassSheet.showSingleChoice(activity,"首页轮播",null,names,checked,w->{
-            HomePage.setPrefsTrailers(activity,w==1);
-            build();
-        });
     }
 
     static final int REQ_FONT = 0x64;
@@ -874,18 +1005,6 @@ public final class SettingsPage extends FrameLayout {
         GlassSheet.showSingleChoice(activity,"继续观看动效",null,names,checked,w->{
             if(w<0||w>1)return;
             HomePage.setPrefsResumeDepth(activity,w==0);
-            build();
-        });
-    }
-
-    /** 预告片是否出声：默认静音，避免在别的页面上突然响起。 */
-    private void toggleTrailerMute(){
-        if(released)return;
-        boolean muted=HomePage.prefsTrailersMuted(activity);
-        final String[] names={"静音（推荐）","开启声音"};
-        GlassSheet.showSingleChoice(activity,"预告片声音",null,names,muted?0:1,w->{
-            if(w<0||w>1)return;
-            HomePage.setPrefsTrailersMuted(activity,w==0);
             build();
         });
     }
@@ -977,12 +1096,7 @@ public final class SettingsPage extends FrameLayout {
         for(int i=0;i<keys.length;i++)if(keys[i].equals(now)){checked=i;break;}
         GlassSheet.showSingleChoice(activity,"主题风格","切换材质光影与色彩体系",labels,checked,w->{
             if(w<0||w>=keys.length)return;
-            Theme.setPreset(activity,keys[w]);
-            UiStyle.refreshAll();
-            if(activity instanceof MainActivity){
-                host.setDay(UiStyle.isLumenDay(activity));
-            }
-            build();
+            ThemeUiDispatcher.setPreset(activity,keys[w]);
         });
     }
 
@@ -1004,14 +1118,17 @@ public final class SettingsPage extends FrameLayout {
     private void addTraktRow(LinearLayout parent){
         Glass.Panel surface=panel();surface.setClearDensity(.27f);
         LinearLayout row=new LinearLayout(activity);row.setOrientation(LinearLayout.VERTICAL);
-        row.setPadding(dp(18),dp(14),dp(18),dp(14));
+        row.setPadding(dp(television?14:18),dp(television?18:14),dp(television?14:18),dp(television?18:14));row.setMinimumHeight(dp(television?76:64));
         TextView label=text("同步 Trakt",15,Ui.TEXT,true);row.addView(label);
-        traktStatus=text("",12,Ui.TEXT_DIM,false);
+        traktStatus=text("",12,Ui.TEXT_DIM,false);traktStatus.setLineSpacing(dp(2),1f);
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=dp(7);row.addView(traktStatus,lp);
+        if(television)row.setBackground(settingRipple());
         row.setFocusable(true);row.setOnClickListener(v->clickTrakt());
-        row.setOnLongClickListener(v->{TraktSync sync=TraktSync.get(activity);if(sync.isConnected())return false;sync.authorize(activity);return true;});
+        row.setOnLongClickListener(v->{TraktSync sync=TraktSync.get(activity);if(sync.isConnected())return false;sync.authorize(activity,!television);return true;});
         LinearLayout line=new LinearLayout(activity);line.setGravity(Gravity.CENTER_VERTICAL);line.addView(row,new LinearLayout.LayoutParams(0,-2,1));
-        traktLogout=text("注销",14,Ui.TEXT,false);traktLogout.setGravity(Gravity.CENTER);traktLogout.setFocusable(true);traktLogout.setContentDescription("解除本机 Trakt 绑定");traktLogout.setOnClickListener(v->confirmTraktLogout());line.addView(traktLogout,new LinearLayout.LayoutParams(dp(64),dp(48)));surface.addView(line,new FrameLayout.LayoutParams(-1,-2));
+        traktLogout=text("注销",television?17:14,Ui.TEXT,false);traktLogout.setGravity(Gravity.CENTER);traktLogout.setFocusable(true);traktLogout.setContentDescription("解除本机 Trakt 绑定");traktLogout.setOnClickListener(v->confirmTraktLogout());
+        line.addView(traktLogout,new LinearLayout.LayoutParams(dp(television?76:64),dp(television?64:48)));surface.addView(line,new FrameLayout.LayoutParams(-1,-2));
+        if(television){TvSettingsFocus.tag(row,"root.trakt");TvSettingsFocus.tag(traktLogout,"root.trakt.logout");}
         LinearLayout.LayoutParams lineLp = new LinearLayout.LayoutParams(-1, -2);
         lineLp.bottomMargin = dp(12);
         parent.addView(surface, lineLp);
@@ -1025,7 +1142,7 @@ public final class SettingsPage extends FrameLayout {
         if(!sync.isConfigured()){askTraktClientId();return;}
         if(sync.state()==TraktSync.State.AUTHORIZING&&!sync.userCode().isEmpty()){showTraktCode(sync);return;}
         if(sync.isConnected()&&sync.state()!=TraktSync.State.AUTHORIZING){sync.refresh(null);return;}
-        startTraktBrowser();
+        if(television)sync.authorize(activity,false);else startTraktBrowser();
     }
 
     /**
@@ -1092,45 +1209,68 @@ public final class SettingsPage extends FrameLayout {
                 .setPositiveButton("使用设备码",(d,w)->sync.authorize(activity)).setNegativeButton("取消",null).show();
     }
     private void updateTraktStatus(){
-        if(released||traktStatus==null)return;
+        if(released)return;
         TraktSync sync=TraktSync.get(activity);
         if(traktLogout!=null)traktLogout.setVisibility(sync.isConnected()?View.VISIBLE:View.GONE);
         String user=sync.username();String value;
+        if(television && traktLogout!=null && traktLogout.hasFocus() && !sync.isConnected()){
+            View fallback=TvSettingsFocus.find(this,"tv.settings.root.trakt");if(fallback!=null)fallback.requestFocus();
+        }
         if(sync.state()==TraktSync.State.AUTHORIZING){
-            value=sync.userCode().isEmpty()?"正在打开浏览器…":"浏览器授权码 · "+sync.userCode();
+            value=sync.userCode().isEmpty()?"正在准备授权…":"授权码 · "+sync.userCode();
             if(!sync.userCode().isEmpty())showTraktCode(sync);
         }else if(sync.isConnected())value=user+(sync.state()==TraktSync.State.SYNCING?" · 正在同步":" · 已连接");
         else value=(sync.error().isEmpty()?"点击在浏览器中授权":sync.error())+" · 长按可使用设备码";
-        traktStatus.setText(value);
-        if(!user.isEmpty()&&sync.state()!=TraktSync.State.AUTHORIZING&&traktDialog!=null){traktDialog.dismiss();traktDialog=null;}
+        if(traktStatus!=null)traktStatus.setText(value);
+        if(sync.state()!=TraktSync.State.AUTHORIZING&&traktDialog!=null){traktDialog.dismiss();traktDialog=null;}
     }
     private void showTraktCode(TraktSync sync){
         if(activity.isFinishing()||sync.userCode().isEmpty())return;
         if(traktDialog!=null&&traktDialog.isShowing())return;
         android.content.ClipboardManager clip=(android.content.ClipboardManager)activity.getSystemService(Context.CLIPBOARD_SERVICE);
         if(clip!=null)clip.setPrimaryClip(android.content.ClipData.newPlainText("Trakt 授权码",sync.userCode()));
-        traktDialog=new android.app.AlertDialog.Builder(activity,Ui.alertTheme(activity)).setTitle("Trakt 浏览器授权")
-            .setMessage("授权码："+sync.userCode()+"\n已复制，浏览器中确认后会自动同步。")
-            .setPositiveButton("打开浏览器",(d,which)->{
-                try{activity.startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW,android.net.Uri.parse(sync.verificationUrl())));}catch(Exception ignored){}
-            }).setNegativeButton("取消授权",(d,which)->sync.cancelAuthorization()).create();
-        traktDialog.show();
+        LinearLayout content=new LinearLayout(activity);content.setOrientation(LinearLayout.VERTICAL);content.setGravity(Gravity.CENTER);content.setPadding(dp(20),dp(12),dp(20),dp(8));
+        android.widget.ImageView qr=new android.widget.ImageView(activity);qr.setAdjustViewBounds(true);qr.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
+        try{
+            boolean[][] matrix=TraktQrCode.encode(sync.verificationUrl(),dp(240));int size=matrix.length;
+            int[] pixels=new int[size*size];for(int y=0;y<size;y++)for(int x=0;x<size;x++)pixels[y*size+x]=matrix[y][x]?Color.BLACK:Color.WHITE;
+            android.graphics.Bitmap bitmap=android.graphics.Bitmap.createBitmap(size,size,android.graphics.Bitmap.Config.ARGB_8888);bitmap.setPixels(pixels,0,size,0,0,size,size);qr.setImageBitmap(bitmap);content.addView(qr,new LinearLayout.LayoutParams(dp(240),dp(240)));
+        }catch(Exception ignored){TextView fallback=text("请手动打开授权页面",14,Ui.TEXT_DIM,false);content.addView(fallback);}
+        TextView instruction=text("用手机扫描二维码，在 Trakt 页面输入设备码",13,Ui.TEXT_DIM,false);instruction.setGravity(Gravity.CENTER);LinearLayout.LayoutParams ip=new LinearLayout.LayoutParams(-1,-2);ip.topMargin=dp(12);content.addView(instruction,ip);
+        TextView code=text(sync.userCode(),television?26:22,Ui.TEXT,true);code.setGravity(Gravity.CENTER);LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(-1,-2);cp.topMargin=dp(8);content.addView(code,cp);
+        TextView copied=text("设备码已复制 · 授权完成后本机自动连接",12,Ui.TEXT_MUTE,false);copied.setGravity(Gravity.CENTER);LinearLayout.LayoutParams mp=new LinearLayout.LayoutParams(-1,-2);mp.topMargin=dp(6);content.addView(copied,mp);
+        traktDialog=new android.app.AlertDialog.Builder(activity,Ui.alertTheme(activity)).setTitle("Trakt 手机扫码授权").setView(content)
+            .setPositiveButton("重新打开授权页面",(d,which)->{try{activity.startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW,android.net.Uri.parse(sync.verificationUrl())).addCategory(android.content.Intent.CATEGORY_BROWSABLE));}catch(Exception ignored){}})
+            .setNegativeButton("取消授权",(d,which)->sync.cancelAuthorization()).create();
+        traktDialog.setOnCancelListener(d->sync.cancelAuthorization());traktDialog.show();
     }
-    @Override protected void onAttachedToWindow(){super.onAttachedToWindow();TraktSync.get(activity).addListener(traktListener);updateTraktStatus();}
-    @Override protected void onDetachedFromWindow(){TraktSync.get(activity).removeListener(traktListener);if(traktDialog!=null){traktDialog.dismiss();traktDialog=null;}super.onDetachedFromWindow();}
+            //+"\n已复制，浏览器中确认后会自动同步。")
+    @Override protected void onAttachedToWindow(){
+        super.onAttachedToWindow();
+        if(!released && !traktListening){TraktSync.get(activity).addListener(traktListener);traktListening=true;}
+        updateTraktStatus();
+        if(television && tvDeferredFocus)post(()->{if(!released && isAttachedToWindow() && tvDeferredFocus){restoreTvFocus(tvDeferredTag);tvDeferredFocus=false;tvDeferredTag=null;}});
+    }
+    @Override protected void onDetachedFromWindow(){
+        if(traktListening){TraktSync.get(activity).removeListener(traktListener);traktListening=false;}
+        if(traktDialog!=null){traktDialog.dismiss();traktDialog=null;}
+        super.onDetachedFromWindow();
+    }
 
     private interface RowAction{void run();}
     /** Backup & restore sits directly under 播放 on the settings home. */
     private void addBackupRow(LinearLayout content){
         Glass.Panel shell=panel();LinearLayout row=new LinearLayout(activity);row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(18),0,dp(14),0);
-        row.addView(text("备份与还原",15,Ui.TEXT,false),new LinearLayout.LayoutParams(0,-2,1));
+        row.setPadding(dp(television?14:18),dp(television?14:0),dp(14),dp(television?14:0));row.setMinimumHeight(dp(television?76:64));
+        TextView label=text("备份与还原",15,Ui.TEXT,false);label.setMaxLines(2);
+        row.addView(label,new LinearLayout.LayoutParams(0,-2,1));
         LinearLayout.LayoutParams ap=new LinearLayout.LayoutParams(dp(24),dp(24));ap.leftMargin=dp(8);
         row.addView(new Arrow(activity,false),ap);
-        row.setBackground(new RippleDrawable(ColorStateList.valueOf(Ui.alpha(Ui.TEXT,.08f)),Ui.round(Color.TRANSPARENT,0),Ui.round(Color.WHITE,0)));
+        row.setBackground(settingRipple());
         row.setOnClickListener(v->{if(!released)showBackupSheet();});
-        shell.addView(row,new FrameLayout.LayoutParams(-1,dp(64)));
-        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,dp(64));lp.bottomMargin=dp(12);
+        if(television)TvSettingsFocus.tag(row,"root.backup");
+        shell.addView(row,new FrameLayout.LayoutParams(-1,television?-2:dp(64)));
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,television?-2:dp(64));lp.bottomMargin=dp(12);
         content.addView(shell,lp);
     }
 
@@ -1269,41 +1409,170 @@ public final class SettingsPage extends FrameLayout {
         }
     }
 
-    /** Address / account / password / folder, with the four clients' folders as presets. */
+    /** TV WebDAV form with direct entry, scan-to-fill and read-only connectivity test. */
     private void editWebDav(){
+        if(released)return;
         LinearLayout box=new LinearLayout(activity);box.setOrientation(LinearLayout.VERTICAL);
-        int pad=dp(18);box.setPadding(pad,dp(8),pad,0);
-        final android.widget.EditText url=plainField("https://dav.example.com","WebDAV 地址");
-        final android.widget.EditText user=plainField(WebDav.user(activity),"账号");
-        final android.widget.EditText pass=plainField(WebDav.pass(activity),"密码");
+        box.setPadding(dp(18),dp(8),dp(18),dp(4));
+        final android.widget.EditText url=webDavField(WebDav.url(activity),"完整服务地址，例如 https://dav.example.com/dav");
+        final android.widget.EditText user=webDavField(WebDav.user(activity),"账号（可留空）");
+        final android.widget.EditText pass=webDavField(WebDav.pass(activity),"密码（可留空）");
         pass.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        final android.widget.EditText dir=plainField(WebDav.dir(activity),"目录，如 /BP-PLAYER");
-        if(WebDav.url(activity).isEmpty())url.setText("");
-        box.addView(url);box.addView(user);box.addView(pass);box.addView(dir);
-        TextView hint=text("目录可与其他播放器共用："+android.text.TextUtils.join(" / ",DAV_PRESETS),12,Ui.TEXT_DIM,false);
-        hint.setPadding(0,dp(6),0,0);hint.setLineSpacing(dp(2),1f);box.addView(hint);
-        android.app.AlertDialog d=new android.app.AlertDialog.Builder(activity,Ui.alertTheme(activity))
-                .setTitle("WebDAV")
-                .setView(box)
-                .setPositiveButton("保存",(dl,w)->{
-                    String path=dir.getText().toString().trim();
-                    if(path.isEmpty())path="/BP-PLAYER";
-                    WebDav.save(activity,url.getText().toString(),user.getText().toString(),
-                            pass.getText().toString(),path);
-                    Toast.makeText(activity,"已保存",Toast.LENGTH_SHORT).show();
-                    build();
-                })
-                .setNeutralButton("选目录",(dl,w)->pickDavPreset(dir))
-                .setNegativeButton("取消",null).create();
-        d.show();
-        try{GlassButton.styleDialog(d);}catch(Throwable ignored){}
+        final android.widget.EditText dir=webDavField(WebDav.dir(activity),"备份目录");
+        webDavFieldRow(box,"服务地址",url);webDavFieldRow(box,"账号",user);
+        webDavFieldRow(box,"密码",pass);webDavFieldRow(box,"目录",dir);
+        TextView hint=text("连接信息仅保存在本机。手机扫码后在手机页面填写；离开本页前未保存的输入不会保留。",13,Ui.TEXT_DIM,false);
+        hint.setLineSpacing(dp(2),1f);LinearLayout.LayoutParams hp=new LinearLayout.LayoutParams(-1,-2);hp.topMargin=dp(4);box.addView(hint,hp);
+        LinearLayout presets=new LinearLayout(activity);presets.setGravity(Gravity.CENTER_VERTICAL);presets.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams presetLp=new LinearLayout.LayoutParams(-1,-2);presetLp.topMargin=dp(14);box.addView(presets,presetLp);
+        for(String preset:DAV_PRESETS){
+            TextView chip=webDavAction(preset,false);LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(0,dp(54),1f);
+            if(presets.getChildCount()>0)cp.leftMargin=dp(10);presets.addView(chip,cp);
+            chip.setOnClickListener(v->dir.setText("/"+preset));
+        }
+        TextView status=text("尚未检查连接",13,Ui.TEXT_MUTE,false);status.setMaxLines(2);status.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams statusLp=new LinearLayout.LayoutParams(-1,-2);statusLp.topMargin=dp(12);box.addView(status,statusLp);
+        LinearLayout tools=new LinearLayout(activity);tools.setGravity(Gravity.CENTER_VERTICAL);LinearLayout.LayoutParams toolsLp=new LinearLayout.LayoutParams(-1,-2);toolsLp.topMargin=dp(12);box.addView(tools,toolsLp);
+        TextView scan=webDavAction("手机扫码配置",true),test=webDavAction("只读测试",false);
+        tools.addView(scan,new LinearLayout.LayoutParams(0,dp(58),1f));LinearLayout.LayoutParams testLp=new LinearLayout.LayoutParams(0,dp(58),1f);testLp.leftMargin=dp(10);tools.addView(test,testLp);
+        LinearLayout actions=new LinearLayout(activity);actions.setGravity(Gravity.CENTER_VERTICAL);LinearLayout.LayoutParams actionsLp=new LinearLayout.LayoutParams(-1,-2);actionsLp.topMargin=dp(18);box.addView(actions,actionsLp);
+        TextView cancel=webDavAction("取消",false),save=webDavAction("保存",true);
+        actions.addView(cancel,new LinearLayout.LayoutParams(0,dp(60),1f));LinearLayout.LayoutParams saveLp=new LinearLayout.LayoutParams(0,dp(60),1f);saveLp.leftMargin=dp(12);actions.addView(save,saveLp);
+        linkWebDavFocus(url,user,pass,dir,presets,scan,test,cancel,save);
+        android.app.Dialog dialog=GlassSheet.showCustom(activity,"WebDAV 设置","TV 输入或用手机扫描配置二维码",box);
+        scan.setOnClickListener(v->{dialog.dismiss();LanConfigPairingActivity.open(activity,LanConfigPairingServer.MODE_WEBDAV,"");});
+        test.setOnClickListener(v->{
+            DavConfig values=readDavConfig(url,user,pass,dir,status);if(values==null)return;
+            status.setText("正在向服务器发送只读 PROPFIND…");test.setEnabled(false);
+            new Thread(()->{
+                String result;
+                try{WebDav.ProbeResult probe=WebDav.probe(activity,values.directory,values.url,values.username,values.password);
+                    result=probe.directoryExists?"连接成功 · 目录中 "+probe.itemCount+" 个备份项目"
+                            :"服务可连接 · 根目录可列出 "+probe.itemCount+" 个项目；所选目录尚未创建，上传时会建立";
+                }catch(WebDav.HttpStatusException error){
+                    result=error.status==401||error.status==403?"连接失败 · 账号或密码未通过"
+                            :"服务可达但响应异常 · HTTP "+error.status;
+                }catch(Throwable error){result="连接失败 · 请检查网络、地址和账号";}
+                final String message=result;activity.runOnUiThread(()->{if(!released&&dialog.isShowing()){status.setText(message);test.setEnabled(true);}});
+            },"webdav-probe").start();
+        });
+        cancel.setOnClickListener(v->dialog.dismiss());
+        save.setOnClickListener(v->{
+            DavConfig values=readDavConfig(url,user,pass,dir,status);if(values==null)return;
+            WebDav.save(activity,values.url,values.username,values.password,values.directory);
+            status.setText("已保存到本机 WebDAV 配置");build();dialog.dismiss();
+        });
+        url.requestFocus();
+        url.post(()->{if(url.isAttachedToWindow())url.requestRectangleOnScreen(new android.graphics.Rect(0,0,url.getWidth(),url.getHeight()),true);});
+    }
+
+    private static final class DavConfig{
+        final String url,username,password,directory;
+        DavConfig(String u,String n,String p,String d){url=u;username=n;password=p;directory=d;}
+    }
+    private DavConfig readDavConfig(android.widget.EditText url,android.widget.EditText user,
+            android.widget.EditText pass,android.widget.EditText dir,TextView status){
+        String raw=url.getText().toString().trim(),directory=dir.getText().toString().trim();
+        try{
+            java.net.URI uri=new java.net.URI(raw);
+            String scheme=uri.getScheme()==null?"":uri.getScheme().toLowerCase(java.util.Locale.ROOT);
+            if((!"http".equals(scheme)&&!"https".equals(scheme))||uri.getHost()==null||uri.getUserInfo()!=null||uri.getQuery()!=null||uri.getFragment()!=null)
+                throw new IllegalArgumentException();
+            int port=uri.getPort();if(port==0||port>65535||port< -1||uri.getRawAuthority().endsWith(":"))throw new IllegalArgumentException();
+            if(directory.isEmpty())directory="/BP-PLAYER";if(!directory.startsWith("/"))directory="/"+directory;
+            if(directory.length()>256||directory.indexOf((char)92)>=0||directory.indexOf((char)13)>=0||directory.indexOf((char)10)>=0)throw new IllegalArgumentException();
+            for(String component:directory.split("/"))if(".".equals(component)||"..".equals(component))throw new IllegalArgumentException();
+            if(!directory.endsWith("/"))directory+="/";
+            return new DavConfig(uri.toASCIIString(),user.getText().toString().trim(),pass.getText().toString(),directory);
+        }catch(Exception ignored){status.setText("请输入完整 HTTP(S) 地址和有效目录");url.requestFocus();url.setError("地址无效");return null;}
+    }
+    private android.widget.EditText webDavField(String value,String hint){
+        android.widget.EditText field=plainField(value,hint);field.setTextSize(television?18:15);field.setPadding(dp(16),dp(12),dp(16),dp(12));
+        field.setBackground(Ui.roundStroke(Ui.alpha(Ui.CARD,.88f),dp(14),Math.max(1,dp(1)),Ui.LINE));
+        if(television)TvUi.decorate(field);return field;
+    }
+    private void webDavFieldRow(LinearLayout box,String label,android.widget.EditText field){
+        TextView caption=text(label,television?16:13,Ui.TEXT_DIM,true);LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(-1,-2);cp.topMargin=dp(television?9:7);box.addView(caption,cp);
+        LinearLayout.LayoutParams fp=new LinearLayout.LayoutParams(-1,dp(television?62:52));fp.topMargin=dp(5);box.addView(field,fp);
+    }
+    private TextView webDavAction(String label,boolean primary){
+        TextView button=text(label,television?17:14,primary?UiStyle.colorContrast(Ui.ACCENT):Ui.TEXT,false);button.setGravity(Gravity.CENTER);button.setFocusable(true);button.setClickable(true);
+        button.setBackground(Ui.roundStroke(primary?Ui.ACCENT:Ui.alpha(Ui.CARD,.8f),dp(16),Math.max(1,dp(1)),primary?Ui.ACCENT:Ui.LINE));
+        if(television)TvUi.decorate(button);return button;
+    }
+    private void linkWebDavFocus(android.widget.EditText url,android.widget.EditText user,android.widget.EditText pass,
+            android.widget.EditText dir,LinearLayout presets,TextView scan,TextView test,TextView cancel,TextView save){
+        android.widget.EditText[] fields={url,user,pass,dir};for(View v:fields)if(v.getId()==View.NO_ID)v.setId(View.generateViewId());
+        int count=presets.getChildCount();for(int i=0;i<count;i++)if(presets.getChildAt(i).getId()==View.NO_ID)presets.getChildAt(i).setId(View.generateViewId());
+        View[] buttons={scan,test,cancel,save};for(View v:buttons)if(v.getId()==View.NO_ID)v.setId(View.generateViewId());
+        presets.setFocusable(false);
+        for(int i=0;i<fields.length;i++){
+            final View previous=fields[Math.max(0,i-1)];
+            final View next=i+1<fields.length?fields[i+1]:count>0?presets.getChildAt(0):scan;
+            fields[i].setNextFocusUpId(previous.getId());fields[i].setNextFocusDownId(next.getId());
+            fields[i].setNextFocusLeftId(fields[i].getId());fields[i].setNextFocusRightId(fields[i].getId());
+            fields[i].setImeOptions(i+1<fields.length?android.view.inputmethod.EditorInfo.IME_ACTION_NEXT:android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+            fields[i].setOnKeyListener((view,key,event)->{
+                if(event.getAction()!=KeyEvent.ACTION_DOWN)return false;
+                if(key==KeyEvent.KEYCODE_DPAD_DOWN){focusWebDavTarget(next);return true;}
+                if(key==KeyEvent.KEYCODE_DPAD_UP){focusWebDavTarget(previous);return true;}
+                return false;
+            });
+            final int fieldIndex=i;
+            fields[i].setOnEditorActionListener((text,action,event)->{
+                if(action==android.view.inputmethod.EditorInfo.IME_ACTION_NEXT&&fieldIndex+1<fields.length){fields[fieldIndex+1].requestFocus();return true;}
+                if(action==android.view.inputmethod.EditorInfo.IME_ACTION_DONE){dir.clearFocus();scan.requestFocus();return true;}
+                return false;
+            });
+        }
+        for(int i=0;i<count;i++){
+            View chip=presets.getChildAt(i);chip.setNextFocusUpId(dir.getId());
+            chip.setNextFocusDownId(scan.getId());
+            chip.setNextFocusLeftId(presets.getChildAt(Math.max(0,i-1)).getId());
+            chip.setNextFocusRightId(presets.getChildAt(Math.min(count-1,i+1)).getId());
+            chip.setOnKeyListener((view,key,event)->{
+                if(event.getAction()!=KeyEvent.ACTION_DOWN)return false;
+                if(key==KeyEvent.KEYCODE_DPAD_UP){focusWebDavTarget(dir);return true;}
+                if(key==KeyEvent.KEYCODE_DPAD_DOWN){focusWebDavTarget(scan);return true;}
+                return false;
+            });
+        }
+        scan.setNextFocusLeftId(scan.getId());scan.setNextFocusRightId(test.getId());
+        test.setNextFocusLeftId(scan.getId());test.setNextFocusRightId(test.getId());
+        scan.setNextFocusUpId(count>0?presets.getChildAt(count-1).getId():dir.getId());
+        test.setNextFocusUpId(count>0?presets.getChildAt(count-1).getId():dir.getId());
+        scan.setNextFocusDownId(cancel.getId());test.setNextFocusDownId(save.getId());
+        cancel.setNextFocusLeftId(cancel.getId());cancel.setNextFocusRightId(save.getId());
+        save.setNextFocusLeftId(cancel.getId());save.setNextFocusRightId(save.getId());
+        cancel.setNextFocusUpId(scan.getId());save.setNextFocusUpId(test.getId());
+        cancel.setNextFocusDownId(cancel.getId());save.setNextFocusDownId(save.getId());
+        for(View[] pair:new View[][]{{scan,cancel},{test,save}})pair[0].setOnKeyListener((view,key,event)->{
+            if(event.getAction()!=KeyEvent.ACTION_DOWN)return false;
+            if(key==KeyEvent.KEYCODE_DPAD_UP){focusWebDavTarget(count>0?presets.getChildAt(count-1):dir);return true;}
+            if(key==KeyEvent.KEYCODE_DPAD_DOWN){focusWebDavTarget(pair[1]);return true;}
+            return false;
+        });
+        cancel.setOnKeyListener((view,key,event)->{
+            if(event.getAction()==KeyEvent.ACTION_DOWN&&key==KeyEvent.KEYCODE_DPAD_UP){focusWebDavTarget(scan);return true;}
+            return false;
+        });
+        save.setOnKeyListener((view,key,event)->{
+            if(event.getAction()==KeyEvent.ACTION_DOWN&&key==KeyEvent.KEYCODE_DPAD_UP){focusWebDavTarget(test);return true;}
+            return false;
+        });
+    }
+
+    private boolean focusWebDavTarget(View target){
+        if(target==null||!target.isEnabled()||target.getVisibility()!=View.VISIBLE)return false;
+        boolean focused=target.requestFocus();
+        if(focused)target.post(()->{if(target.isAttachedToWindow()){
+            android.graphics.Rect rect=new android.graphics.Rect();target.getDrawingRect(rect);target.requestRectangleOnScreen(rect,true);
+        }});
+        return focused;
     }
 
     private void pickDavPreset(final android.widget.EditText dir){
-        new android.app.AlertDialog.Builder(activity,Ui.alertTheme(activity))
-                .setTitle("WebDAV 目录")
-                .setItems(DAV_PRESETS,(d,w)->dir.setText("/"+DAV_PRESETS[w]))
-                .setNegativeButton("取消",null).show();
+        GlassSheet.showItems(activity,"WebDAV 目录","选择备份目录",new String[]{"/BP-PLAYER","/Hills","/CapyPlayer"},w->{if(w>=0&&w<DAV_PRESETS.length)dir.setText("/"+DAV_PRESETS[w]);});
     }
 
     private android.widget.EditText plainField(String value,String hint){
@@ -1550,16 +1819,23 @@ public final class SettingsPage extends FrameLayout {
 
     private void addRootRow(LinearLayout content,String title,LumenSwitch toggle){
         Glass.Panel shell=panel();LinearLayout row=new LinearLayout(activity);row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(18),0,dp(14),0);row.addView(text(title,15,Ui.TEXT,false),new LinearLayout.LayoutParams(0,-2,1));
+        row.setPadding(dp(television?14:18),dp(television?6:0),dp(14),dp(television?6:0));
+        TextView label=text(title,15,Ui.TEXT,false);label.setMaxLines(television?2:1);
+        row.addView(label,new LinearLayout.LayoutParams(0,-2,1));
         if(toggle!=null){
-            row.addView(toggle,new LinearLayout.LayoutParams(dp(88),dp(48)));
+            LinearLayout.LayoutParams control=new LinearLayout.LayoutParams(dp(television?112:88),dp(television?64:48));control.leftMargin=dp(12);
+            row.addView(toggle,control);
+            if(television)TvSettingsFocus.tag(toggle,"theme.switch");
         }else{
             LinearLayout.LayoutParams ap=new LinearLayout.LayoutParams(dp(24),dp(24));ap.leftMargin=dp(8);
             row.addView(new Arrow(activity,false),ap);
         }
-        row.setBackground(new RippleDrawable(ColorStateList.valueOf(Ui.alpha(Ui.TEXT,.08f)),Ui.round(Color.TRANSPARENT,0),Ui.round(Color.WHITE,0)));
+        row.setMinimumHeight(dp(television?76:64));
+        row.setBackground(settingRipple());
         row.setOnClickListener(v->{if(!released){if(toggle==null)openPlayback();else toggle.performClick();}});
-        shell.addView(row,new FrameLayout.LayoutParams(-1,dp(64)));LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,dp(64));lp.bottomMargin=dp(12);content.addView(shell,lp);
+        if(television){TvSettingsFocus.tag(row,toggle==null?"root.playback":"root.theme");row.setContentDescription(toggle==null?"播放设置，音频、字幕、弹幕与播放器":"主题，切换亮色与暗色模式");}
+        shell.addView(row,new FrameLayout.LayoutParams(-1,television?-2:dp(64)));
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,television?-2:dp(64));lp.bottomMargin=dp(12);content.addView(shell,lp);
     }
     /** 客户端身份：预设 + 自定义 UA，改完对登录 / 取流 / 上报同时生效。 */
     private void pickClientUa(){
@@ -1616,12 +1892,25 @@ public final class SettingsPage extends FrameLayout {
     }
     private void addRow(LinearLayout content,String key,String name,int color,RowAction action){
         Glass.Panel panel=panel();LinearLayout row=new LinearLayout(activity);row.setOrientation(LinearLayout.HORIZONTAL);row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(18),dp(6),dp(14),dp(6));row.setMinimumHeight(dp(64));
-        TextView label=text(name,15,Ui.TEXT,false);label.setSingleLine(true);label.setEllipsize(TextUtils.TruncateAt.END);
-        LinearLayout.LayoutParams n=new LinearLayout.LayoutParams(0,-2,1f);row.addView(label,n);
+        row.setPadding(dp(television?14:18),dp(television?14:6),dp(14),dp(television?14:6));row.setMinimumHeight(dp(television?76:64));
+        if(television){
+            TvSettingsFocus.tag(row,"row."+group+"."+key);
+            LinearLayout labels=new LinearLayout(activity);labels.setOrientation(LinearLayout.VERTICAL);
+            int split=name.indexOf(" · ");
+            TextView label=text(split<0?name:name.substring(0,split),18,Ui.TEXT,false);
+            label.setMaxLines(3);labels.addView(label,new LinearLayout.LayoutParams(-1,-2));
+            if(split>=0){
+                TextView value=text(name.substring(split+3),14,Ui.TEXT_DIM,false);value.setLineSpacing(dp(2),1f);
+                LinearLayout.LayoutParams valueLp=new LinearLayout.LayoutParams(-1,-2);valueLp.topMargin=dp(6);labels.addView(value,valueLp);
+            }
+            row.addView(labels,new LinearLayout.LayoutParams(0,-2,1f));
+        }else{
+            TextView label=text(name,15,Ui.TEXT,false);label.setSingleLine(true);label.setEllipsize(TextUtils.TruncateAt.END);
+            row.addView(label,new LinearLayout.LayoutParams(0,-2,1f));
+        }
         LinearLayout.LayoutParams ap=new LinearLayout.LayoutParams(dp(24),dp(24));ap.leftMargin=dp(8);
         row.addView(new Arrow(activity,false),ap);
-        row.setBackground(new RippleDrawable(ColorStateList.valueOf(Ui.alpha(Ui.TEXT,.08f)),Ui.round(Color.TRANSPARENT,0),Ui.round(Color.WHITE,0)));
+        row.setBackground(settingRipple());
         row.setContentDescription(name);row.setFocusable(true);row.setOnClickListener(v->{if(!released)action.run();});
         panel.addView(row,new FrameLayout.LayoutParams(-1,-2));LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(12);content.addView(panel,lp);
     }
@@ -1635,20 +1924,63 @@ public final class SettingsPage extends FrameLayout {
     /** True consumes Back from a nested group and restores the parent list. */
     public boolean back(){
         if(released)return false;
-        if(sourcesOpen){if(sourcesPage!=null&&sourcesPage.back())return true;sourcesOpen=false;sourcesPage=null;build();return true;}
+        if(sourcesOpen){if(sourcesPage!=null&&sourcesPage.back())return true;returnFromSources();return true;}
         if(group<0)return false;
-        if(group<1){group=-1;build();scroll.scrollTo(0,listScroll);return true;}
-        group=0;build();return true;
+        int parent=group<1?-1:0;
+        if(television){
+            tvRequestFocus=true;tvRequestedTag=tvFocusByGroup.get(parent);
+            if(tvRequestedTag==null)tvRequestedTag=parent<0?"tv.settings.root.playback":"tv.settings.row.0."+SUB_KEYS[group-1];
+        }
+        group=parent;build();
+        if(!television && group<0)scroll.scrollTo(0,listScroll);
+        return true;
+    }
+    /** A day/night choice only repaints the existing TV root, so no remote focus is lost. */
+    void applyTheme(Theme snapshot){
+        if(released)return;
+        Theme previous=boundTheme;
+        if(!television||group>=0||sourcesOpen||previous==null||!previous.preset.equals(snapshot.preset)){
+            refresh();return;
+        }
+        boundTheme=snapshot;
+        setBackgroundColor(Ui.pageSurface());
+        for(Glass.Panel panel:panels)panel.applyTheme(snapshot);
+        repaintRoot(this,previous,snapshot);
+        updateTraktStatus();
+    }
+    private void repaintRoot(View view,Theme previous,Theme next){
+        if(view instanceof TextView){
+            TextView label=(TextView)view;
+            int color=label.getCurrentTextColor();
+            if(color==previous.text)label.setTextColor(next.text);
+            else if(color==previous.textDim)label.setTextColor(next.textDim);
+            else if(color==previous.textMute)label.setTextColor(next.textMute);
+            else if(color==previous.accentText)label.setTextColor(next.accentText);
+            else if(color==previous.accent)label.setTextColor(next.accent);
+        }
+        if(view instanceof LumenSwitch)((LumenSwitch)view).syncTheme(next.day);
+        Object tag=view.getTag();
+        if(tag instanceof String&&(((String)tag).startsWith("tv.settings.root.")
+                ||((String)tag).startsWith("tv.settings.row."))
+                &&view.getBackground() instanceof android.graphics.drawable.RippleDrawable)
+            view.setBackground(settingRipple());
+        view.invalidate();
+        if(view instanceof android.view.ViewGroup){
+            android.view.ViewGroup children=(android.view.ViewGroup)view;
+            for(int i=0;i<children.getChildCount();i++)repaintRoot(children.getChildAt(i),previous,next);
+        }
     }
     public void refresh(){
         if(released)return;if(group<0&&scroll!=null)listScroll=scroll.getScrollY();build();
     }
     public void refreshSources(){if(!released&&sourcesOpen&&sourcesPage!=null)sourcesPage.reload();}
     public void release(){
-        TraktSync.get(activity).removeListener(traktListener);
+        if(released)return;released=true;
+        if(traktListening){TraktSync.get(activity).removeListener(traktListener);traktListening=false;}
         if(traktDialog!=null){traktDialog.dismiss();traktDialog=null;}
-        sourcesOpen=false;sourcesPage=null;
-        if(released)return;released=true;for(Glass.Panel p:panels)p.setBackdrop(null);backdrop=null;removeAllViews();panels.clear();
+        tvBuildGeneration++;tvDeferredFocus=false;tvDeferredTag=null;tvRequestFocus=false;tvRequestedTag=null;
+        sourcesOpen=false;sourcesPage=null;traktStatus=null;traktLogout=null;memoRow=null;memoHint=null;
+        for(Glass.Panel p:panels)p.setBackdrop(null);backdrop=null;removeAllViews();panels.clear();
     }
     /** Tiny vector chevron follows the active text palette, including light themes. */
     private static final class Arrow extends View {

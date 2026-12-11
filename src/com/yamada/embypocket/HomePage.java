@@ -25,14 +25,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
-/**
- * Home page: recommendation carousel on top, resume rail, library grid below.
- *
- * Everything the web build assembled with innerHTML is built here as real
- * Views. The three requests still run in parallel and the carousel still
- * prefers resume entries, padding out with top-rated titles - same rule as
- * app.js renderHome().
- */
+/** Home page: continue-watching rail and server media libraries, built as native Views. */
 final class HomePage extends ScrollView {
 
     /**
@@ -56,6 +49,8 @@ final class HomePage extends ScrollView {
         void openServers();
         default void openServerSwitcher(){openServers();}
         void play(String serverId, String itemId, String name, long positionTicks);
+        default void pageFocusTargetsChanged() {}
+        default void openContinueWatching(){openServers();}
     }
 
     private final Host host;
@@ -75,7 +70,6 @@ final class HomePage extends ScrollView {
     private final Runnable preloadVisible=() -> loadVisibleLibraries();
     private int libraryGeneration;
     private LibraryDeck libraryDeck;
-    private final HeroPager hero;
     private final View headerSpacer;
     private int headerSafeTop,headerSafeBottom;
     private int loadToken = 0;
@@ -84,7 +78,14 @@ final class HomePage extends ScrollView {
     private List<JSONObject> libraryItems = new ArrayList<>();
     private String layoutKey = "";
     private String contentKey = "";
-    private String renderedAccount="",heroKey="";
+    private String renderedAccount="";
+    private int tvPageWidth,tvPageHeight;
+    private TvFeaturedHero featuredView;
+    private List<JSONObject> recommendedItems=new ArrayList<>();
+    private String featuredSelectedId="";
+    private JSONObject featuredSelectedItem;
+    private final Map<View,JSONObject> featuredCards=new LinkedHashMap<>();
+    private final Runnable tvReflow = () -> { if (renderedServer != null) renderSections(); };
 
     HomePage(Host host) {
         super(host.ctx());
@@ -101,34 +102,14 @@ final class HomePage extends ScrollView {
         addView(root, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
 
-        hero = new HeroPager(host.ctx());
-        hero.setCallback(new HeroPager.Callback() {
-            @Override public void onPlay(HeroPager.Slide s, int index) {
-                if (s == null) return;
-                long ticks = 0;
-                try { ticks = s.tag instanceof JSONObject ? ((JSONObject) s.tag).optLong("Ticks", 0) : 0; }
-                catch (Exception ignored) {}
-                host.play(s.sid, s.id, s.title, ticks);
-            }
-            @Override public void onInfo(HeroPager.Slide s, int index) {
-                if (s != null) host.openItem(s.sid, s.id, s.title);
-            }
-            @Override public void onServer(HeroPager.Slide s,int index) { host.openServerSwitcher(); }
-        });
-        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, Ui.dp(host.ctx(), Theme.get().style.heroHeight));
-        root.addView(hero, hlp);
         headerSpacer=new View(host.ctx());
-        headerSpacer.setVisibility(View.GONE);UiStyle.protect(headerSpacer);
+        UiStyle.protect(headerSpacer);
         root.addView(headerSpacer,new LinearLayout.LayoutParams(-1,0));
         headerSafeTop=Ui.statusBar(host.ctx());
         sections=new LinearLayout(host.ctx());
         sections.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams slp=new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,LinearLayout.LayoutParams.WRAP_CONTENT);
-        // The carousel's last stretch is a fade, not artwork: pull the first
-        // section up into it instead of leaving a band of nothing.
-        slp.topMargin=-Ui.dp(host.ctx(),18);
         root.addView(sections,slp);
         UiStyle.role(sections,"home.sections");
         applyStyle();
@@ -140,32 +121,42 @@ final class HomePage extends ScrollView {
     }
     private void syncHeaderLayout(int width,int height){
         if(headerSpacer==null||sections==null)return;
-        boolean hasHero=hero.getVisibility()!=View.GONE;
         int w=width>0?width:getResources().getDisplayMetrics().widthPixels;
         int h=height>0?height:getResources().getDisplayMetrics().heightPixels;
-        int clearance=hasHero?0:HomeHeaderGeometry.clearance(w,h,headerSafeTop,headerSafeBottom,
-                Math.round(getResources().getDisplayMetrics().density*100));
-        int visibility=hasHero?View.GONE:View.VISIBLE;
-        if(headerSpacer.getVisibility()!=visibility)headerSpacer.setVisibility(visibility);
+        // TV navigation is beside the content. Reserve only its safe inset; the legacy
+        // overlay switcher still needs clearance in the non-TV shell.
+        int clearance=TvUi.isTv(host.ctx())?headerSafeTop:
+                HomeHeaderGeometry.clearance(w,h,headerSafeTop,headerSafeBottom,
+                        Math.round(getResources().getDisplayMetrics().density*100));
         LinearLayout.LayoutParams spacerLp=(LinearLayout.LayoutParams)headerSpacer.getLayoutParams();
         if(spacerLp.height!=clearance){spacerLp.height=clearance;headerSpacer.setLayoutParams(spacerLp);}
         LinearLayout.LayoutParams contentLp=(LinearLayout.LayoutParams)sections.getLayoutParams();
-        int margin=hasHero?-Ui.dp(host.ctx(),18):0;
+        int margin=0;
         if(contentLp.topMargin!=margin){contentLp.topMargin=margin;sections.setLayoutParams(contentLp);}
     }
     @Override protected void onMeasure(int widthSpec,int heightSpec){
+        if (TvUi.isTv(host.ctx())) {
+            tvPageWidth = View.MeasureSpec.getSize(widthSpec);
+            tvPageHeight=View.MeasureSpec.getSize(heightSpec);
+        }
         syncHeaderLayout(View.MeasureSpec.getSize(widthSpec),View.MeasureSpec.getSize(heightSpec));
         super.onMeasure(widthSpec,heightSpec);
         if(sections.getChildCount()==1&&sections.getChildAt(0) instanceof EmptyStateView){
             EmptyStateView empty=(EmptyStateView)sections.getChildAt(0);
             int available=EmptyStateGeometry.available(getMeasuredHeight(),getPaddingTop(),getPaddingBottom(),
-                    headerSpacer.getMeasuredHeight()+(hero.getVisibility()==View.GONE?0:hero.getMeasuredHeight()),sections.getPaddingBottom());
+                    headerSpacer.getMeasuredHeight(),sections.getPaddingBottom());
             if(empty.fit(available))super.onMeasure(widthSpec,heightSpec);
         }
     }
-    void setServerMenuOpen(boolean open){hero.setActive(active&&!open);}
+    @Override protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+        super.onSizeChanged(w, h, oldw, oldh);
+        if (TvUi.isTv(host.ctx()) && (w != oldw || h != oldh)) {
+            removeCallbacks(tvReflow);
+            post(tvReflow);
+        }
+    }
     void setActive(boolean on) {
-        active=on;hero.setActive(on);
+        active=on;
         if(!on){ui.removeCallbacks(preloadOnce);preloadPending=false;}
         else requestPreload(0);
     }
@@ -229,16 +220,13 @@ final class HomePage extends ScrollView {
     void applyStyle() {
         StyleTokens s = Theme.get().style;
         setBackgroundColor(Ui.pageSurface());
-        LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) hero.getLayoutParams();
-        int height = Ui.dp(host.ctx(), finite(s.heroHeight, 160f, 1000f)) + Ui.statusBar(host.ctx());
-        if (lp.height != height) { lp.height = height; hero.setLayoutParams(lp); }
-        hero.applyStyle();
         sections.setBackgroundColor(Ui.contentSurface());
         sections.setPadding(0,0,0,UiStyle.navBottomSpace(host.ctx())+gap(12));
         String key = s.pagePadding+":"+s.spacingScale+":"+s.cardGap+":"+s.posterWidth+":"+s.libraryPosterWidth+":"+s.posterAspect
                 +":"+s.libraryCardWidth+":"+s.libraryCardHeight+":"+s.libraryMotion+":"+s.libraryStackOffset
                 +":"+s.libraryStackLift+":"+s.libraryStackTilt+":"+s.showLibraryNames+":"+s.showLibraryRows
-                +":"+s.showResume+":"+s.showLibraries+":"+s.showPosterTitles+":"+s.libraryPreviewCount;
+                +":"+s.showResume+":"+s.showLibraries+":"+s.showPosterTitles+":"+s.libraryPreviewCount
+                +(TvUi.isTv(host.ctx())?":"+Theme.revision():"");
         if (!key.equals(layoutKey)) {
             layoutKey = key;
             if (renderedServer != null) renderSections();
@@ -260,58 +248,15 @@ final class HomePage extends ScrollView {
         return Math.max(min, Math.min(max, value));
     }
 
-    /** Called when the host activity pauses: no trailer audio may keep running. */
-    void pauseHero() { hero.pauseTrailer(); }
-
-    void resumeHero() { if (active && isShown()) hero.resumeTrailer(); }
-
-    /**
-     * Warm the trailer for upcoming slides in the background. Doing it only when a slide is
-     * shown meant a visible pause; a couple of slides of look-ahead hides the lookup entirely.
-     */
-    private final java.util.Set<String> warmed = java.util.Collections.synchronizedSet(new java.util.HashSet<>());
-    private void warmTrailers(Server server, List<HeroPager.Slide> slides, int from, int count) {
-        if (!prefsTrailers(host.ctx()) || slides.isEmpty()) return;
-        for (int i = 1; i <= count; i++) {
-            final HeroPager.Slide slide = slides.get((from + i) % slides.size());
-            if (slide == null || slide.id.isEmpty() || !warmed.add(slide.id)) continue;
-            final Server srv = server;
-            new Thread(() -> {
-                try {
-                    String name = slide.seriesName == null || slide.seriesName.isEmpty()
-                            ? slide.title : slide.seriesName;
-                    String url = DoubanTrailer.find(host.ctx().getApplicationContext(), name);
-                    if (url.isEmpty() && slide.title != null && !slide.title.equals(name)) {
-                        DoubanTrailer.find(host.ctx().getApplicationContext(), slide.title);
-                    }
-                    if (url.isEmpty()) warmed.remove(slide.id);   // allow a retry later
-                    android.util.Log.i("EP_HERO", "warm \"" + name + "\": " + (url.isEmpty() ? "(none)" : "ok"));
-                } catch (Throwable ignored) {}
-            }, "hero-warm").start();
-        }
+    private int pagePad() {
+        return TvUi.isTv(host.ctx()) ? TvHomeLayout.padding(host.ctx(), tvPageWidth) : Math.max(0, Ui.pagePad(host.ctx()));
+    }
+    private int tvContentWidth() { return TvHomeLayout.contentWidth(host.ctx(), tvPageWidth); }
+    private int posterWidth(boolean libraryRow) {
+        if (TvUi.isTv(host.ctx())) return TvHomeLayout.posterWidth(host.ctx(), tvContentWidth());
+        return Ui.dp(host.ctx(), finite(libraryRow ? Theme.get().style.libraryPosterWidth : Theme.get().style.posterWidth, 64f, 480f));
     }
 
-    private int pagePad() { return Math.max(0, Ui.pagePad(host.ctx())); }
-
-    /** Home carousel mode: covers (default) or trailers, mirroring the reference client. */
-    static boolean prefsTrailers(android.content.Context c) {
-        return c.getSharedPreferences("player_prefs", android.content.Context.MODE_PRIVATE)
-                .getBoolean("hero_trailers", true);
-    }
-    static void setPrefsTrailers(android.content.Context c, boolean on) {
-        c.getSharedPreferences("player_prefs", android.content.Context.MODE_PRIVATE)
-                .edit().putBoolean("hero_trailers", on).apply();
-    }
-
-    /** 预告片静音：默认开——首页只是背景，出声会干扰正在看别的页面。 */
-    static boolean prefsTrailersMuted(android.content.Context c) {
-        return c.getSharedPreferences("player_prefs", android.content.Context.MODE_PRIVATE)
-                .getBoolean("hero_trailers_muted", true);
-    }
-    static void setPrefsTrailersMuted(android.content.Context c, boolean on) {
-        c.getSharedPreferences("player_prefs", android.content.Context.MODE_PRIVATE)
-                .edit().putBoolean("hero_trailers_muted", on).apply();
-    }
     private int gap(float value) { return Ui.gap(host.ctx(), value); }
     private int cardGap() { return gap(finite(Theme.get().style.cardGap, 0f, 60f)); }
 
@@ -326,7 +271,6 @@ final class HomePage extends ScrollView {
         List<Server> servers = host.store().servers();
         if (servers.isEmpty()) {
             clearAccount();
-            hero.setSlides(null);
             sections.addView(emptyBlock("还没有配置服务器", null, null));
             return;
         }
@@ -334,39 +278,38 @@ final class HomePage extends ScrollView {
         final Server s = pickServer(servers);
         if (s == null || s.token == null || s.token.isEmpty()) {
             clearAccount();
-            hero.setSlides(null);
             sections.addView(emptyBlock("这个服务器还没有登录", "换个服务器", v -> host.openServerSwitcher()));
             return;
         }
 
         if(!ResumeData.accountKey(s).equals(renderedAccount)) {
             renderedServer=null;renderedAccount=ResumeData.accountKey(s);
-            resumeItems.clear();libraryItems.clear();contentKey="";heroKey="";
+            resumeItems.clear();recommendedItems.clear();featuredSelectedId="";featuredSelectedItem=null;
+            libraryItems.clear();contentKey="";
             previews.clear();previewHosts.clear();previewCounts.clear();loadingLibraries.clear();previewFailures.clear();
-            libraryGeneration++;sections.removeAllViews();hero.setSlides(null);scrollTo(0,0);
+            libraryGeneration++;sections.removeAllViews();scrollTo(0,0);
         }
         final JSONObject cached = HomeCache.read(host.ctx(), s);
         final boolean hadCache = cached != null || renderedServer!=null;
         if (cached!=null) {
-            applyHome(s, cached.optJSONObject("resume"), cached.optJSONObject("views"), cached.optJSONObject("rated"));
+            applyHome(s,cached.optJSONObject("resume"),cached.optJSONObject("views"),cached.optJSONObject("rated"));
         } else if(!hadCache) {
             sections.addView(loadingBlock());
         }
 
         new Thread(() -> {
-            JSONObject resume = null, views = null, rated = null;
+            JSONObject resume=null,views=null,rated=null;
             try { resume = EmbyApi.resume(s, 24); } catch (Exception ignored) {}
             if(ResumeData.valid(resume)) {
                 final JSONObject early=HomeCache.mergeWrite(host.ctx(),s,resume,null,null);
                 ui.post(() -> {
-                    if(token==loadToken) applyHome(s,early.optJSONObject("resume"),early.optJSONObject("views"),early.optJSONObject("rated"));
+                    if(token==loadToken)applyHome(s,early.optJSONObject("resume"),early.optJSONObject("views"),early.optJSONObject("rated"));
                 });
             }
             try { views = EmbyApi.views(s); } catch (Exception ignored) {}
-            try {
-                rated = RecommendationData.fetch(s,views);
-            } catch (Exception ignored) {}
-
+            // Reuse the upstream server Suggestions/cache contract only when there is no
+            // continue-watching row. No RemoteTrailers/WebView/preview video requests.
+            if(itemsOf(resume).isEmpty())try{rated=RecommendationData.fetch(s,views);}catch(Exception ignored){}
             final boolean fresh=ResumeData.valid(resume)||ResumeData.valid(views)||ResumeData.valid(rated);
             final JSONObject merged=HomeCache.mergeWrite(host.ctx(),s,resume,views,rated);
             final JSONObject fr=merged.optJSONObject("resume"),fv=merged.optJSONObject("views"),fq=merged.optJSONObject("rated");
@@ -375,20 +318,20 @@ final class HomePage extends ScrollView {
                 if (!fresh) {
                     // Offline: keep the cached shelf instead of showing an empty state.
                     if (!hadCache) {
-                        hero.setSlides(null);
                         sections.removeAllViews();
                         sections.addView(emptyBlock("读取失败，检查网络或服务器地址", "重试", v -> reload()));
                     }
                     return;
                 }
-                applyHome(s, fr, fv, fq);
+                applyHome(s,fr,fv,fq);
             });
         }, "home-load").start();
     }
 
     private void clearAccount() {
-        renderedServer=null;renderedAccount="";contentKey="";heroKey="";
-        resumeItems.clear();libraryItems.clear();sections.removeAllViews();
+        renderedServer=null;renderedAccount="";contentKey="";
+        resumeItems.clear();recommendedItems.clear();featuredCards.clear();featuredSelectedId="";featuredSelectedItem=null;
+        libraryItems.clear();sections.removeAllViews();
         previews.clear();previewHosts.clear();previewCounts.clear();loadingLibraries.clear();previewFailures.clear();
         libraryGeneration++;
     }
@@ -416,12 +359,13 @@ final class HomePage extends ScrollView {
         return out;
     }
 
-    private void applyHome(Server s, JSONObject resumeResp, JSONObject viewsResp, JSONObject ratedResp) {
+    private void applyHome(Server s,JSONObject resumeResp,JSONObject viewsResp,JSONObject ratedResp) {
         Context c = host.ctx();
         final int keepScroll = getScrollY();
 
-        List<JSONObject> resume = itemsOf(resumeResp);
-        List<JSONObject> rated = RecommendationData.select(ratedResp,5);
+        List<JSONObject> resume=new ArrayList<>();
+        for(JSONObject item:itemsOf(resumeResp))if(!ResumeHidden.hidden(c,s,item.optString("Id","")))resume.add(item);
+        List<JSONObject> rated=RecommendationData.select(ratedResp,5);
         List<JSONObject> allViews = itemsOf(viewsResp);
         // Every Emby account carries an empty "播放列表" (and sometimes a bare LIBRARY)
         // view. A row that can never hold a poster is just a dead heading, so it is
@@ -430,7 +374,6 @@ final class HomePage extends ScrollView {
         for(JSONObject view:allViews) if(!emptyShelf(view)) libs.add(view);
 
         if (resume.isEmpty() && rated.isEmpty() && libs.isEmpty()) {
-            hero.setSlides(null);
             renderedServer = null;
             contentKey = "";
             sections.removeAllViews();
@@ -438,94 +381,22 @@ final class HomePage extends ScrollView {
             return;
         }
 
-        // A refresh that brought back the same shelf must not rebuild every card:
-        // that would restart the carousel and re-decode the posters for nothing.
-        final String key = shelfKey(s, resume, rated, libs);
-        if (key.equals(contentKey)) { renderedServer = s; return; }
+        // Reuse unchanged shelves so refreshes preserve card focus and decoded artwork.
+        final String key=shelfKey(s,resume,libs)+"|"+featuredModelKey(resume.isEmpty()?rated:resume);
+        if(key.equals(contentKey)){renderedServer=s;resumeItems=resume;recommendedItems=rated;libraryItems=libs;return;}
         contentKey = key;
-        sections.removeAllViews();
+        // renderSections captures the old semantic focus before replacing its children.
 
-        // Ordered server Suggestions only; no resume/rating/random/local curated substitutes.
-        Map<String,String> headers=new LinkedHashMap<>();
-        try {headers.put("X-Emby-Authorization",EmbyApi.authHeader(s));}catch(Exception ignored){}
-        List<HeroPager.Slide> slides=new ArrayList<>();
-        for(JSONObject item:rated) slides.add(slideOf(s,item,headers,false));
-        StringBuilder heroSignature=new StringBuilder(ResumeData.accountKey(s));
-        for(HeroPager.Slide slide:slides) heroSignature.append('|').append(slide.id).append(':').append(slide.imgUrl).append(':').append(slide.logoUrl).append(':').append(slide.title).append(':').append(slide.desc).append(':').append(slide.meta).append(':').append(slide.rating);
-        if(!heroSignature.toString().equals(heroKey)) {heroKey=heroSignature.toString();hero.setSlides(slides);}
-        // Trailer carousel: resolve each slide's RemoteTrailers lazily, on a worker thread.
-        hero.setTrailerResolver((slide, done) -> new Thread(() -> {
-            String url = "";
-            try {
-                Server live = PocketApp.store().server(s.id);
-                org.json.JSONObject detail = EmbyApi.itemDetail(live == null ? s : live, slide.id);
-                org.json.JSONObject json = detail == null ? null : detail.optJSONObject("json");
-                org.json.JSONArray list = json == null ? null : json.optJSONArray("RemoteTrailers");
-                String youtube = "";
-                for (int i = 0; list != null && i < list.length(); i++) {
-                    org.json.JSONObject row = list.optJSONObject(i);
-                    String candidate = row == null || row.isNull("Url") ? "" : row.optString("Url", "");
-                    String lower = candidate.toLowerCase(java.util.Locale.ROOT);
-                    if (lower.contains(".mp4") || lower.contains(".m3u8") || lower.contains(".m4v")
-                            || lower.contains(".webm") || lower.contains(".mkv") || lower.contains(".mov")
-                            || lower.contains("/videos/") || lower.contains("format=mp4")
-                            || lower.contains("/trailer") || lower.contains("/trailers/")) {
-                        url = candidate; break;
-                    }
-                    // A YouTube page cannot feed ExoPlayer, but the hero plays it in a WebView
-                    // exactly like a browser would, so keep the first one as a candidate.
-                    if (youtube.isEmpty()
-                            && (lower.contains("youtube.com") || lower.contains("youtu.be"))) {
-                        youtube = candidate;
-                    }
-                }
-                if (url.isEmpty()) url = youtube;
-            } catch (Throwable ignored) {}
-            // Nothing playable from the server (usually a YouTube watch page): search by title.
-            String result = url;
-            if (result.isEmpty()) {
-                // Nothing on the server at all: search YouTube, which covers far more shows
-                // than Douban and plays in the WebView layer.
-                String series = slide.seriesName == null || slide.seriesName.isEmpty()
-                        ? slide.title : slide.seriesName;
-                try {
-                    result = YouTubeTrailer.find(host.ctx().getApplicationContext(), series);
-                } catch (Throwable ignored) {}
-            }
-            if (result.isEmpty()) {
-                try {
-                    result = DoubanTrailer.find(host.ctx().getApplicationContext(),
-                            slide.title);
-                    if (result.isEmpty()) result = DoubanTrailer.find(host.ctx().getApplicationContext(), slide.title);
-                } catch (Throwable ignored) {}
-            }
-            android.util.Log.i("EP_HERO", "trailer for \"" + slide.title + "\": "
-                    + (result.isEmpty() ? "(none)" : result));
-            final String found = result;
-            ui.post(() -> done.accept(found));
-        }, "hero-trailer").start());
-        hero.setTrailerMode(prefsTrailers(c));
-        hero.setTrailerMuted(prefsTrailersMuted(c));
-        warmTrailers(s, slides, 0, 3);
         renderedServer = s;
-        // Filter locally as well: some servers ignore the resume reset for episodes and keep
-        // returning them, which made "移除" look like it did nothing.
-        List<JSONObject> visible = new ArrayList<>();
-        for (JSONObject o : resume) {
-            String id = o == null ? "" : o.optString("Id", "");
-            if (!ResumeHidden.hidden(host.ctx(), s, id)) visible.add(o);
-        }
-        resume = visible;
-        resumeItems = resume;
-        libraryItems = libs;
+        resumeItems=resume;recommendedItems=rated;
+        libraryItems=libs;
         renderSections();
         applyStyle();
-        if (keepScroll > 0) post(() -> scrollTo(0, keepScroll));
+        if (!TvUi.isTv(c) && keepScroll > 0) post(() -> scrollTo(0, keepScroll));
     }
 
     /** Identity of what the page is showing; cheap enough to run on every reply. */
-    private static String shelfKey(Server s, List<JSONObject> resume, List<JSONObject> rated,
-                                     List<JSONObject> libs) {
+    private static String shelfKey(Server s, List<JSONObject> resume, List<JSONObject> libs) {
         StringBuilder b = new StringBuilder(128);
         b.append(s.id).append('|').append(s.userId).append('|');
         for (JSONObject o : libs) b.append(o.optString("Id", "")).append(',');
@@ -535,16 +406,6 @@ final class HomePage extends ScrollView {
             JSONObject ud = o.optJSONObject("UserData");
             b.append(ud == null ? 0L : ud.optLong("PlaybackPositionTicks", 0L)).append(',');
         }
-        b.append('|');
-        for (JSONObject o : rated) {
-            b.append(o.optString("Id", "")).append(':').append(o.optString("Name", ""))
-                    .append(':').append(RecommendationData.artTag(o,"Backdrop"))
-                    .append(':').append(RecommendationData.artTag(o,"Primary"))
-                    .append(':').append(RecommendationData.artTag(o,"Logo"))
-                    .append(':').append(o.optString("Overview", ""))
-                    .append(':').append(o.optString("ProductionYear", ""))
-                    .append(':').append(o.optString("CommunityRating", "")).append(',');
-        }
         return b.toString();
     }
 
@@ -553,14 +414,29 @@ final class HomePage extends ScrollView {
         if(renderedServer==null)return;
         Context c=host.ctx();StyleTokens style=Theme.get().style;
         final Server server=renderedServer;
-        sections.removeAllViews();previewHosts.clear();previewCounts.clear();
-        // Server-owned resume rail belongs directly beneath recommendations.
-        if(!resumeItems.isEmpty()) {
+        TvHomeFocus.State saved = TvHomeFocus.capture(sections, this);
+        sections.removeAllViews();previewHosts.clear();previewCounts.clear();featuredCards.clear();
+        List<JSONObject> featured=resumeItems.isEmpty()?recommendedItems:resumeItems;
+        View libraryHeading=style.showLibraries&&!libraryItems.isEmpty()?sectionTitle("媒体库"):null;
+        if(TvUi.isTv(c)&&!featured.isEmpty()){
+            if(featuredView==null)featuredView=new TvFeaturedHero(c);
+            int vh=tvPageHeight>0?tvPageHeight:getResources().getDisplayMetrics().heightPixels;
+            featuredView.setViewport(tvPageWidth>0?tvPageWidth:getResources().getDisplayMetrics().widthPixels,vh);
+            if(featuredView.getParent() instanceof ViewGroup)((ViewGroup)featuredView.getParent()).removeView(featuredView);
+            TvHomeFocus.bind(featuredView.detailEntry(),"home:featured-details:"+server.id);
+            JSONObject picked=featured.get(0);
+            for(JSONObject item:featured.subList(0,Math.min(3,featured.size())))if(featuredSelectedId.equals(item.optString("Id",""))){picked=item;break;}
+            selectFeatured(server,picked,true);
+            // One shared stage: artwork continues BEHIND the actual selection cards.
+            // Measure the next heading so the first viewport reveals its text, not its covers.
+            sections.addView(new FeaturedStage(featuredView,featuredRailOf(server,featured),libraryHeading),
+                    new LinearLayout.LayoutParams(-1,-2));
+        }else if(!resumeItems.isEmpty()){
             sections.addView(sectionTitle("继续观看"));
-            sections.addView(resumeRailOf(renderedServer,resumeItems));
+            sections.addView(resumeRailOf(server,resumeItems));
         }
         if(style.showLibraries&&!libraryItems.isEmpty()) {
-            sections.addView(sectionTitle("媒体库"));
+            sections.addView(libraryHeading);
             if(prefsLibraryDeck(c)&&style.animations&&"stack".equals(style.libraryMotion)&&!TvUi.isTv(c)) {
                 // 立体堆叠：卡片一叠，最近的一张在前，左右错位 + 抬起，拖动换张、松手回弹。
                 final LibraryDeck deck=new LibraryDeck(c);
@@ -584,12 +460,13 @@ final class HomePage extends ScrollView {
             HorizontalScrollView chipScroll=new HorizontalScrollView(c);
             chipScroll.setHorizontalScrollBarEnabled(false);
             chipScroll.setClipToPadding(false);
+            TvHomeFocus.bind(chipScroll,"home:libraries:"+server.id);
             LinearLayout chipRow=new LinearLayout(c);
             chipRow.setOrientation(LinearLayout.HORIZONTAL);
             chipRow.setPadding(pagePad(),0,pagePad(),gap(8));
             chipScroll.addView(chipRow,new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT,FrameLayout.LayoutParams.WRAP_CONTENT));
-            int cardW=Ui.dp(c,184);
-            int cardH=Ui.dp(c,104);
+            int cardW=TvUi.isTv(c)?TvHomeLayout.cardWidth(c,tvContentWidth(),144,176,160):Ui.dp(c,184);
+            int cardH=TvUi.isTv(c)?Math.round(cardW*9f/16f):Ui.dp(c,104);
             int rad=Ui.dp(c,16);
             for(int i=0;i<libraryItems.size();i++) {
                 final JSONObject library=libraryItems.get(i);
@@ -615,7 +492,7 @@ final class HomePage extends ScrollView {
                 itemCol.addView(card,new LinearLayout.LayoutParams(cardW,cardH));
                 TextView label=new TextView(c);
                 label.setText(libName);
-                label.setTextSize(13.5f);
+                label.setTextSize(TvUi.isTv(c)?15f:13.5f);
                 label.setTextColor(Ui.TEXT);
                 label.setTypeface(null,Typeface.BOLD);
                 label.setSingleLine(true);
@@ -626,6 +503,7 @@ final class HomePage extends ScrollView {
                 LinearLayout.LayoutParams llp=new LinearLayout.LayoutParams(cardW,LinearLayout.LayoutParams.WRAP_CONTENT);
                 llp.topMargin=gap(7);
                 itemCol.addView(label,llp);
+                TvHomeFocus.bind(itemCol,"home:library:"+server.id+":"+libId);
                 itemCol.setOnClickListener(v -> host.openLibrary(server.id,libId,libName));
                 itemCol.setOnTouchListener((v, e) -> {
                     if (!Theme.get().style.animations) return false;
@@ -660,8 +538,43 @@ final class HomePage extends ScrollView {
         UiStyle.applyTree(sections,"home");
         // Sections are rebuilt after metadata arrives, so TvUi's first pass ran before these
         // cards existed. Decorate again to make every poster reachable by the remote.
-        if (TvUi.isTv(c)) { TvUi.decorate(sections); linkRows(); }
+        if(TvUi.isTv(c)){TvUi.decorate(sections);bindFeaturedFocus();linkRows();}
+        TvHomeFocus.restore(sections, this, saved);
+        if(TvUi.isTv(c))host.pageFocusTargetsChanged();
         ui.removeCallbacks(preloadOnce);preloadPending=false;requestPreload(0);
+    }
+
+    /** The same server items drive the wide picture and its real selectable shelf. */
+    private static String featuredModelKey(List<JSONObject> items){
+        StringBuilder key=new StringBuilder();
+        for(JSONObject item:items)key.append('|').append(item.toString());
+        return key.toString();
+    }
+    private void selectFeatured(Server server,JSONObject item,boolean force){
+        if(featuredView==null||item==null)return;
+        String id=item.optString("Id","");
+        if(!force&&id.equals(featuredSelectedId)&&item==featuredSelectedItem)return;
+        featuredSelectedId=id;featuredSelectedItem=item;
+        featuredView.bind(server,item,()->openFeatured(server,item));
+    }
+    private void openFeatured(Server server,JSONObject item){
+        String id=item.optString("Id","");
+        if(id.isEmpty())return;
+        String series=item.optString("SeriesId","");
+        if(series.isEmpty())host.openItem(server.id,id,displayTitle(item));
+        else host.openSeries(server.id,series,ResumeData.title(item),item.optString("SeasonId",""),id);
+    }
+    private void bindFeaturedFocus(){
+        final Server server=renderedServer;
+        if(server==null)return;
+        for(Map.Entry<View,JSONObject> entry:featuredCards.entrySet()){
+            View card=entry.getKey();JSONObject item=entry.getValue();
+            View.OnFocusChangeListener original=card.getOnFocusChangeListener();
+            card.setOnFocusChangeListener((v,focused)->{
+                if(original!=null)original.onFocusChange(v,focused);
+                if(focused)selectFeatured(server,item,false);
+            });
+        }
     }
 
     /**
@@ -672,14 +585,7 @@ final class HomePage extends ScrollView {
     private void linkRows() {
         java.util.List<java.util.List<View>> rows = new java.util.ArrayList<>();
         collectRows(sections, rows);
-        for (int i = 0; i < rows.size(); i++) {
-            java.util.List<View> cards = rows.get(i);
-            for (View card : cards) {
-                if (card.getId() == View.NO_ID) card.setId(View.generateViewId());
-                if (i > 0) card.setNextFocusUpId(rows.get(i - 1).get(0).getId());
-                if (i < rows.size() - 1) card.setNextFocusDownId(rows.get(i + 1).get(0).getId());
-            }
-        }
+        TvHomeFocus.linkRows(rows);
     }
 
     /** Walk the section tree and collect every horizontal row's focusable cards, in order. */
@@ -690,25 +596,17 @@ final class HomePage extends ScrollView {
             // the cards inside are the real D-pad targets.
             v.setFocusable(false);
             v.setFocusableInTouchMode(false);
-            java.util.List<View> cards = new java.util.ArrayList<>();
-            collectFocusable(v, cards);
+            java.util.List<View> cards = TvHomeFocus.targets(v);
             if (!cards.isEmpty()) rows.add(cards);
             return;
+        }
+        if (v.isFocusable() && v.isClickable()) {
+            java.util.List<View> header = new java.util.ArrayList<>();
+            header.add(v); rows.add(header); return;
         }
         if (v instanceof android.view.ViewGroup) {
             android.view.ViewGroup g = (android.view.ViewGroup) v;
             for (int i = 0; i < g.getChildCount(); i++) collectRows(g.getChildAt(i), rows);
-        }
-    }
-
-    /** All focusable cards inside one row, in source order. */
-    private void collectFocusable(View v, java.util.List<View> out) {
-        if (v == null || v.getVisibility() != View.VISIBLE) return;
-        if (v instanceof android.view.ViewGroup) {
-            android.view.ViewGroup g = (android.view.ViewGroup) v;
-            for (int i = 0; i < g.getChildCount(); i++) collectFocusable(g.getChildAt(i), out);
-        } else if (v.isFocusable()) {
-            out.add(v);
         }
     }
 
@@ -732,10 +630,87 @@ final class HomePage extends ScrollView {
                 .edit().putBoolean("resume_depth", on).apply();
     }
 
+    /** The feature image and its four cards are layers, not two stacked sections. */
+    private final class FeaturedStage extends FrameLayout {
+        private final TvFeaturedHero artwork;
+        private final View choices,nextHeading;
+        FeaturedStage(TvFeaturedHero hero,View rail,View heading){
+            super(host.ctx());artwork=hero;choices=rail;nextHeading=heading;
+            setClipChildren(false);setClipToPadding(false);
+            addView(artwork,new FrameLayout.LayoutParams(-1,-1));
+            addView(choices,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));
+        }
+        @Override protected void onMeasure(int widthSpec,int heightSpec){
+            int width=MeasureSpec.getSize(widthSpec);
+            int viewport=tvPageHeight>0?tvPageHeight:getResources().getDisplayMetrics().heightPixels;
+            int headingReserve=0;
+            if(nextHeading!=null){
+                LinearLayout.LayoutParams lp=(LinearLayout.LayoutParams)nextHeading.getLayoutParams();
+                int available=Math.max(1,width-lp.leftMargin-lp.rightMargin);
+                nextHeading.measure(MeasureSpec.makeMeasureSpec(available,MeasureSpec.AT_MOST),
+                        MeasureSpec.makeMeasureSpec(0,MeasureSpec.UNSPECIFIED));
+                headingReserve=lp.topMargin+nextHeading.getMeasuredHeight()+Ui.dp(getContext(),8);
+            }
+            int height=Math.max(1,viewport-headingReserve);
+            choices.measure(MeasureSpec.makeMeasureSpec(width,MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(0,MeasureSpec.UNSPECIFIED));
+            artwork.setBottomClearance(choices.getMeasuredHeight());
+            artwork.measure(MeasureSpec.makeMeasureSpec(width,MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(height,MeasureSpec.EXACTLY));
+            setMeasuredDimension(width,height);
+        }
+    }
+
+    private View featuredRailOf(final Server server,List<JSONObject> items){
+        Context c=host.ctx();
+        int width=TvHomeLayout.homeFeaturedWidth(c,tvContentWidth());
+        int gap=TvHomeLayout.homeFeaturedGap(c);
+        HorizontalScrollView rail=new HorizontalScrollView(c);
+        rail.setHorizontalScrollBarEnabled(false);rail.setClipToPadding(false);rail.setClipChildren(false);
+        TvHomeFocus.bind(rail,"home:resume:"+server.id);
+        LinearLayout strip=new LinearLayout(c);strip.setOrientation(LinearLayout.HORIZONTAL);
+        strip.setClipChildren(false);strip.setClipToPadding(false);
+        strip.setPadding(pagePad(),Ui.dp(c,8),pagePad(),Ui.dp(c,10));
+        rail.addView(strip,new FrameLayout.LayoutParams(-2,-2));
+        for(int i=0;i<Math.min(3,items.size());i++){
+            View card=resumeCard(server,items.get(i),width,null);
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(width,-2);
+            lp.rightMargin=gap;strip.addView(card,lp);
+        }
+        // Keep View All in the fourth slot even with only one or two real titles.
+        // Empty slots are layout space, not fabricated or focusable media cards.
+        for(int i=Math.min(3,items.size());i<3;i++){
+            View spacer=new View(c);spacer.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            LinearLayout.LayoutParams empty=new LinearLayout.LayoutParams(width,1);empty.rightMargin=gap;
+            strip.addView(spacer,empty);
+        }
+        TextView all=new TextView(c);all.setText("查看全部");all.setTextSize(20);
+        all.setTypeface(UiStyle.typeface(c,true));all.setGravity(Gravity.CENTER);
+        all.setTextColor(0xFFF4F5FF);
+        all.setBackground(Ui.roundStroke(0xED252B53,Ui.dp(c,Theme.get().style.cardRadius),
+                Math.max(1,Ui.dp(c,1)),0x665F6A9A));
+        all.setFocusable(true);all.setClickable(true);
+        all.setContentDescription("查看全部："+(resumeItems.isEmpty()?"为你推荐":"继续观看"));
+        UiStyle.protect(all);TvHomeFocus.bind(all,"home:featured-all:"+server.id);
+        all.setOnClickListener(v->{
+            if(resumeItems.isEmpty()&&!libraryItems.isEmpty()){
+                JSONObject library=libraryItems.get(0);
+                host.openLibrary(server.id,library.optString("Id",""),library.optString("Name","媒体库"));
+            }else host.openContinueWatching();
+        });
+        strip.addView(all,new LinearLayout.LayoutParams(width,Math.round(width*9f/16f)));
+        List<View> targets=TvHomeFocus.targets(strip);
+        if(!targets.isEmpty()){
+            View first=targets.get(0);first.setNextFocusLeftId(first.getId());
+            all.setNextFocusRightId(all.getId());
+        }
+        return rail;
+    }
+
     private View resumeRailOf(final Server server,List<JSONObject> items) {
         Context c=host.ctx();
         int screen=c.getResources().getDisplayMetrics().widthPixels;
-        int cardWidth=Math.max(Ui.dp(c,160),Math.min(Ui.dp(c,220),Math.round((screen-pagePad()*2)*.56f)));
+        int cardWidth=TvUi.isTv(c)?TvHomeLayout.resumeWidth(c,tvContentWidth()):Math.max(Ui.dp(c,160),Math.min(Ui.dp(c,220),Math.round((screen-pagePad()*2)*.56f)));
         if (prefsResumeDepth(c) && Theme.get().style.animations && !TvUi.isTv(c)) {
             // 立体货架：中间一张正面全尺寸，左右按距离绕 Y 轴侧立，松手吸附到最近一张。
             ResumeRail rail=new ResumeRail(c);
@@ -745,6 +720,7 @@ final class HomePage extends ScrollView {
             return rail;
         }
         HorizontalScrollView sc=new HorizontalScrollView(c);
+        TvHomeFocus.bind(sc,"home:resume:"+server.id);
         sc.setHorizontalScrollBarEnabled(false);
         sc.setClipToPadding(false);
         LinearLayout strip=new LinearLayout(c);
@@ -763,9 +739,11 @@ final class HomePage extends ScrollView {
 
     private View resumeCard(final Server server,final JSONObject item,int width,final ResumeRail rail) {
         Context c=host.ctx();
+        final boolean tv=TvUi.isTv(c);
         final String id=item.optString("Id","");
         final long ticks=ResumeData.ticks(item);
         LinearLayout card=new LinearLayout(c);card.setOrientation(LinearLayout.VERTICAL);
+        TvHomeFocus.bind(card,"home:resume:"+server.id+":"+id);
         FrameLayout picture=new FrameLayout(c);
         picture.setBackground(Ui.round(Ui.CARD,Ui.dp(c,Theme.get().style.cardRadius)));
         picture.setClipToOutline(true);
@@ -773,10 +751,28 @@ final class HomePage extends ScrollView {
         card.addView(picture,new LinearLayout.LayoutParams(width,Math.round(width*9f/16f)));
         ImageView image=new ImageView(c);image.setScaleType(ImageView.ScaleType.CENTER_CROP);
         picture.addView(image,new FrameLayout.LayoutParams(-1,-1));
+        if(tv){
+            ImageView playMark=new ImageView(c);
+            playMark.setImageDrawable(new LucideNavGlyph(LucideNavGlyph.WATCH,1.8f));
+            // Keep the reference's white play ring visible over very light cover artwork.
+            playMark.setBackground(Ui.round(0x50000000,Ui.dp(c,99)));
+            int playInset=Ui.dp(c,3);playMark.setPadding(playInset,playInset,playInset,playInset);
+            playMark.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            FrameLayout.LayoutParams playLp=new FrameLayout.LayoutParams(Ui.dp(c,42),Ui.dp(c,42),Gravity.CENTER);
+            picture.addView(playMark,playLp);UiStyle.protect(playMark);
+            card.setOnFocusChangeListener((v,focused)->{
+                picture.setForeground(focused?Ui.roundStroke(0,Ui.dp(c,Theme.get().style.cardRadius),
+                        Math.max(2,Ui.dp(c,2)),0xFFFFFFFF):null);
+                v.animate().cancel();v.animate().scaleX(focused?1.025f:1f).scaleY(focused?1.025f:1f).setDuration(110).start();
+            });
+        }
         ResumeData.ImageRef ref=ResumeData.image(item);
         Map<String,String> headers=new LinkedHashMap<>();
         try {headers.put("X-Emby-Authorization",EmbyApi.authHeader(server));}catch(Exception ignored){}
-        if(!ref.tag.isEmpty()) ImgLoader.load(EmbyApi.imageUrl(server,ref.id,ref.type,ref.tag,640),headers,width,image);
+        if(!ref.tag.isEmpty()) {
+            int imageWidth=tv?Math.max(640,Math.min(1280,width*2)):640;
+            ImgLoader.load(EmbyApi.imageUrl(server,ref.id,ref.type,ref.tag,imageWidth),headers,imageWidth,image);
+        }
         float pct=ResumeData.fraction(item);
         long runtimeTicks=item.optLong("RunTimeTicks",0);
         if(pct>0) {
@@ -791,7 +787,7 @@ final class HomePage extends ScrollView {
             long leftMin=Math.max(1L,(runtimeTicks-ticks)/600_000_000L);
             TextView badge=new TextView(c);
             badge.setText("剩 "+leftMin+"m");
-            badge.setTextSize(10f);
+            badge.setTextSize(tv?12f:10f);
             badge.setTextColor(0xFFF3F5FA);
             badge.setTypeface(null,Typeface.BOLD);
             badge.setIncludeFontPadding(false);
@@ -803,22 +799,24 @@ final class HomePage extends ScrollView {
             picture.addView(badge,blp);
         }
         TextView title=new TextView(c);title.setText(ResumeData.title(item));
-        title.setTextColor(Ui.TEXT);title.setTextSize(14);title.setTypeface(null,Typeface.BOLD);
+        title.setTextColor(Ui.TEXT);title.setTextSize(tv?18f:14f);title.setTypeface(null,Typeface.BOLD);
         title.setSingleLine(true);title.setEllipsize(TextUtils.TruncateAt.END);title.setGravity(Gravity.START);
         title.setShadowLayer(Ui.dp(c,3),0,Ui.dp(c,1),0xA0000000);UiStyle.role(title,"home.resumeTitle");
         LinearLayout.LayoutParams tlp=new LinearLayout.LayoutParams(-1,-2);tlp.topMargin=gap(7);card.addView(title,tlp);
         TextView episode=new TextView(c);episode.setText(ResumeData.subtitle(item));
-        episode.setTextColor(Ui.TEXT_DIM);episode.setTextSize(12);episode.setSingleLine(true);
+        episode.setTextColor(Ui.TEXT_DIM);episode.setTextSize(tv?15f:12f);episode.setSingleLine(true);
         episode.setEllipsize(TextUtils.TruncateAt.END);episode.setGravity(Gravity.START);
         UiStyle.role(episode,"home.resumeCaption");
         LinearLayout.LayoutParams elp=new LinearLayout.LayoutParams(-1,-2);elp.topMargin=gap(3);card.addView(episode,elp);
         card.setContentDescription(ResumeData.title(item)+"，"+ResumeData.subtitle(item)+"，点击继续播放");
+        if(tv)featuredCards.put(card,item);
         // Tap opens the detail page; playing straight from the shelf made it impossible to
         // pick a source, an episode or a track first.
         final String seriesId=item.optString("SeriesId","");
         final String seasonId=item.optString("SeasonId","");
         card.setOnClickListener(v -> {
             if(rail!=null&&!rail.canActivate())return;
+            if(tv)selectFeatured(server,item,false);
             Runnable open=() -> {
                 if(seriesId.isEmpty()) host.openItem(server.id,id,displayTitle(item));
                 else host.openSeries(server.id,seriesId,ResumeData.title(item),seasonId,id);
@@ -919,56 +917,6 @@ final class HomePage extends ScrollView {
         return lp;
     }
 
-    private HeroPager.Slide slideOf(Server s, JSONObject it, Map<String, String> headers, boolean fromResume) {
-        HeroPager.Slide sl = new HeroPager.Slide();
-        sl.sid = s.id;
-        sl.serverName=ServerLabels.displayName(s);
-        sl.id = it.optString("Id", "");
-        sl.title = displayTitle(it);
-        sl.seriesName = it.optString("SeriesName", "");
-        sl.desc = it.optString("Overview", "");
-
-        String type = it.optString("Type", "");
-        sl.kind = fromResume ? "继续观看" : ("Series".equals(type) ? "剧集" : "电影");
-
-        StringBuilder meta=new StringBuilder();
-        String year=it.optString("ProductionYear","");
-        if(!year.isEmpty()&&!"0".equals(year))meta.append(year);
-        JSONArray genres=it.optJSONArray("Genres");
-        String genre=genres!=null&&genres.length()>0?genres.optString(0,""):"Series".equals(type)?"剧集":"电影";
-        if(!genre.isEmpty()) {if(meta.length()>0)meta.append(" · ");meta.append(genre);}
-        double score=it.optDouble("CommunityRating",0);
-        sl.rating=score>0?String.format(java.util.Locale.US,"%.1f",score):"";
-        if(fromResume) {
-            long total=it.optLong("RunTimeTicks",0);JSONObject data=it.optJSONObject("UserData");
-            long played=data==null?0:data.optLong("PlaybackPositionTicks",0);
-            if(total>0) {if(meta.length()>0)meta.append(" · ");meta.append("剩余 ").append(Math.max(0,(total-played)/600_000_000L)).append(" 分钟");}
-        }
-        sl.meta=meta.toString();
-
-        if (fromResume) {
-            JSONObject ud = it.optJSONObject("UserData");
-            long played = ud == null ? 0 : ud.optLong("PlaybackPositionTicks", 0);
-            long total = it.optLong("RunTimeTicks", 0);
-            sl.progress = total > 0 ? (float) (played * 100.0 / total) : 0f;
-            sl.playLabel = "继续播放";
-            sl.tag = it;
-        } else {
-            sl.playLabel = "播放";
-        }
-
-        String tag = RecommendationData.artTag(it, "Backdrop");
-        if (!tag.isEmpty()) sl.imgUrl = EmbyApi.imageUrl(s, sl.id, "Backdrop", tag, 1080);
-        else {
-            String ptag = imageTag(it, "Primary");
-            if (!ptag.isEmpty()) sl.imgUrl = EmbyApi.imageUrl(s, sl.id, "Primary", ptag, 1080);
-        }
-        String logoTag=RecommendationData.artTag(it,"Logo");
-        if(!logoTag.isEmpty()) sl.logoUrl=EmbyApi.imageUrl(s,sl.id,"Logo",logoTag,800);
-        sl.headers = headers;
-        return sl;
-    }
-
     private static String imageTag(JSONObject it, String type) {
         JSONObject tags = it.optJSONObject("ImageTags");
         if (tags == null) return "";
@@ -991,7 +939,7 @@ final class HomePage extends ScrollView {
         TextView t = new TextView(c);
         t.setText(text);
         t.setTextColor(Ui.TEXT);
-        t.setTextSize(18);
+        t.setTextSize(TvUi.isTv(c) ? 23f : 18f);
         t.setTypeface(null, Typeface.BOLD);
         if (!day || Ui.hasWallpaper()) {
             t.setShadowLayer(Ui.dp(c, day ? 2f : 5f), 0f, Ui.dp(c, 1f), day ? 0x44FFFFFF : 0xB0000000);
@@ -1001,26 +949,29 @@ final class HomePage extends ScrollView {
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         lp.leftMargin = pagePad();
         lp.rightMargin = pagePad();
-        lp.topMargin = gap(18);
+        lp.topMargin = gap(TvUi.isTv(c)?8:18);
         lp.bottomMargin = cardGap();
         t.setLayoutParams(lp);
         return t;
     }
 
-    private View railOf(Server s,List<JSONObject> items) { return railOf(s,items,false); }
-    private View railOf(Server s, List<JSONObject> items,boolean libraryRow) {
+    private View railOf(Server s, List<JSONObject> items, boolean libraryRow, String rowKey) {
         Context c = host.ctx();
         HorizontalScrollView sc = new HorizontalScrollView(c);
+        TvHomeFocus.bind(sc, rowKey);
         sc.setHorizontalScrollBarEnabled(false);
         sc.setClipToPadding(false);
         LinearLayout strip = new LinearLayout(c);
         strip.setOrientation(LinearLayout.HORIZONTAL);
-        strip.setPadding(pagePad(), 0, pagePad(), 0);
+        strip.setPadding(pagePad(), TvUi.isTv(c)?Ui.dp(c,4):0, pagePad(), TvUi.isTv(c)?Ui.dp(c,6):0);
+        strip.setClipChildren(false);
         sc.addView(strip, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT));
 
         for (int i = 0; i < items.size(); i++) {
             View card = cardOf(s, items.get(i),libraryRow);
+            View poster = ((ViewGroup) card).getChildAt(0);
+            TvHomeFocus.bind(poster, rowKey+":"+items.get(i).optString("Id", ""));
             LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) card.getLayoutParams();
             lp.rightMargin = i == items.size() - 1 ? 0 : cardGap();
             strip.addView(card, lp);
@@ -1031,7 +982,7 @@ final class HomePage extends ScrollView {
     private View cardOf(Server s, JSONObject it,boolean libraryRow) {
         Context c = host.ctx();
         StyleTokens style = Theme.get().style;
-        float widthDp = finite(libraryRow?style.libraryPosterWidth:style.posterWidth, 64f, 480f);
+        float widthDp = posterWidth(libraryRow) / c.getResources().getDisplayMetrics().density;
         float aspect = finite(style.posterAspect, 0.5f, 2.5f);
         LinearLayout col = new LinearLayout(c);
         col.setOrientation(LinearLayout.VERTICAL);
@@ -1111,7 +1062,7 @@ final class HomePage extends ScrollView {
         TextView name = new TextView(c);
         name.setText(title);
         name.setTextColor(Ui.TEXT);
-        name.setTextSize(12.5f);
+        name.setTextSize(TvUi.isTv(c)?14.5f:12.5f);
         name.setMaxLines(1);
         name.setEllipsize(TextUtils.TruncateAt.END);
         name.setLineSpacing(Ui.dp(c, 1), 1f);
@@ -1123,7 +1074,7 @@ final class HomePage extends ScrollView {
         col.addView(name, nlp);
         if(libraryRow) {
             TextView year=new TextView(c);String value=it.optString("ProductionYear","");
-            year.setText("0".equals(value)?"":value);year.setTextSize(10);year.setTextColor(Ui.TEXT_MUTE);
+            year.setText("0".equals(value)?"":value);year.setTextSize(TvUi.isTv(c)?12f:10);year.setTextColor(Ui.TEXT_MUTE);
             year.setVisibility(style.showPosterTitles?VISIBLE:GONE);UiStyle.role(year,"home.posterYear");
             LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,LinearLayout.LayoutParams.WRAP_CONTENT);
             p.topMargin=gap(3);col.addView(year,p);
@@ -1178,7 +1129,7 @@ final class HomePage extends ScrollView {
             UiStyle.role(b, "home.button.primary");
             LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            blp.topMargin = gap(18);
+            blp.topMargin = gap(TvUi.isTv(c)?8:18);
             box.addView(b, blp);
         }
         return box;
@@ -1199,7 +1150,7 @@ final class HomePage extends ScrollView {
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.setPadding(pagePad(),gap(26),pagePad(),gap(12));
         boolean day = Theme.get().day;
-        TextView title=new TextView(host.ctx());title.setText(name);title.setTextSize(18);
+        TextView title=new TextView(host.ctx());title.setText(name);title.setTextSize(TvUi.isTv(host.ctx())?23f:18f);
         title.setTypeface(null,Typeface.BOLD);title.setTextColor(Ui.TEXT);title.setMaxLines(1);
         title.setEllipsize(TextUtils.TruncateAt.END);
         if(!day||Ui.hasWallpaper()) title.setShadowLayer(Ui.dp(host.ctx(),day?2f:5f),0f,Ui.dp(host.ctx(),1f),day?0x44FFFFFF:0xB0000000);
@@ -1209,6 +1160,7 @@ final class HomePage extends ScrollView {
         count.setTextColor(Ui.TEXT_DIM);count.setPadding(gap(12),gap(5),0,gap(5));
         if(!day||Ui.hasWallpaper()) count.setShadowLayer(Ui.dp(host.ctx(),day?2f:4f),0f,Ui.dp(host.ctx(),1f),day?0x44FFFFFF:0x99000000);
         UiStyle.role(count,"home.libraryCount");header.addView(count);
+        TvHomeFocus.bind(header,"home:header:"+server.id+":"+id);
         header.setOnClickListener(v -> host.openLibrary(server.id,id,name));
         header.setContentDescription(name+"，查看全部");block.addView(header);
         LinearLayout content=new LinearLayout(host.ctx());content.setOrientation(LinearLayout.VERTICAL);
@@ -1225,8 +1177,9 @@ final class HomePage extends ScrollView {
         scroll.addView(row,new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT,FrameLayout.LayoutParams.WRAP_CONTENT));
         for(int i=0;i<3;i++) {
             View skeleton=new View(host.ctx());skeleton.setBackground(Ui.round(Ui.BG_ELEV,Ui.dp(host.ctx(),Theme.get().style.cardRadius)));
-            LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(Ui.dp(host.ctx(),Theme.get().style.libraryPosterWidth),
-                    Ui.dp(host.ctx(),Theme.get().style.libraryPosterWidth*Theme.get().style.posterAspect));
+            int width=posterWidth(true);
+            LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(width,
+                    Math.round(width*finite(Theme.get().style.posterAspect,.5f,2.5f)));
             p.rightMargin=cardGap();row.addView(skeleton,p);
         }
         content.addView(scroll);
@@ -1236,10 +1189,11 @@ final class HomePage extends ScrollView {
         if(content==null)return;
         TextView count=previewCounts.get(id);
         if(count!=null)count.setText((preview.total>=0?String.valueOf(preview.total)+"  ":"")+"›");
+        TvHomeFocus.State saved = TvHomeFocus.capture(content, this);
         content.removeAllViews();
         if(!preview.items.isEmpty()) {
             int limit=Math.min(preview.items.size(),Theme.get().style.libraryPreviewCount);
-            content.addView(railOf(renderedServer,new ArrayList<>(preview.items.subList(0,limit)),true));
+            content.addView(railOf(renderedServer,new ArrayList<>(preview.items.subList(0,limit)),true,"home:preview:"+renderedServer.id+":"+id));
         } else {
             TextView note=new TextView(host.ctx());note.setText(preview.failed?"点此重试读取预览":"进入媒体库查看全部内容");
             note.setTextColor(Ui.TEXT_DIM);note.setTextSize(13);note.setPadding(pagePad(),gap(10),pagePad(),gap(20));
@@ -1251,6 +1205,7 @@ final class HomePage extends ScrollView {
         }
         UiStyle.applyTree(content,"home");
         if (TvUi.isTv(host.ctx())) { TvUi.decorate(content); linkRows(); }
+        TvHomeFocus.restore(content, this, saved);
     }
     private void loadVisibleLibraries() {
         if(!active||renderedServer==null||!Theme.get().style.showLibraryRows)return;

@@ -138,7 +138,8 @@ public final class TraktSync {
         return true;
     }
 
-    public synchronized void authorize(Activity activity) {
+    public synchronized void authorize(Activity activity) {authorize(activity,true);}
+    public synchronized void authorize(Activity activity,boolean openBrowser) {
         if(closed)return;
         if(clientId.length()==0){state=State.CONFIGURATION_NEEDED;error="请先配置自己的 Trakt Client ID";changed();return;}
         invalidate();final int g=generation;state=State.AUTHORIZING;error="";changed();
@@ -152,34 +153,58 @@ public final class TraktSync {
             final int interval=Math.max(1,code.optInt("interval",5));
             final long deadline=android.os.SystemClock.elapsedRealtime()+Math.min(3600,Math.max(1,code.optInt("expires_in",600)))*1000L;
             synchronized(this){require(g);userCode=code.getString("user_code");verificationUrl=url;changed();}
-            main.post(()->{if(!valid(g))return;try {Intent intent=new Intent(Intent.ACTION_VIEW,uri).addCategory(Intent.CATEGORY_BROWSABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);context.startActivity(intent);}
-                catch(Exception e){fail(g,"无法打开系统浏览器，请手动访问 "+url+" 并输入设备码");}});
+            if(openBrowser)main.post(()->{if(!valid(g))return;try {Intent intent=new Intent(Intent.ACTION_VIEW,uri).addCategory(Intent.CATEGORY_BROWSABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);context.startActivity(intent);}
+                catch(Exception e){synchronized(this){if(valid(g)&&state==State.AUTHORIZING){error="无法打开系统浏览器，请扫描二维码或手动访问 "+url+" 并输入设备码";changed();}}}});
             schedulePoll(device,interval,deadline,g);
         }catch(Exception e){fail(g,safe(e));}});
     }
     private synchronized void schedulePoll(String device,int interval,long deadline,int g){if(valid(g))pollTask=worker.schedule(()->poll(device,interval,deadline,g),interval,TimeUnit.SECONDS);}
     private void poll(String device,int interval,long deadline,int g) {
         if(!valid(g))return;if(android.os.SystemClock.elapsedRealtime()>=deadline){fail(g,"设备码已过期，请重新授权");return;}
+        final JSONObject token;
         try {
             JSONObject body=new JSONObject().put("code",device).put("client_id",clientId);
-            JSONObject token=new JSONObject(http("POST","/oauth/device/token",body,"",g,false));require(g);
-            finishAuthorization(token,false,g);
+            token=new JSONObject(http("POST","/oauth/device/token",body,"",g,false));require(g);
         } catch(ApiException e) {
             if(e.status==400){schedulePoll(device,interval,deadline,g);return;}
             if(e.status==429){schedulePoll(device,Math.max(interval+5,e.retryAfter),deadline,g);return;}
             fail(g,e.status==403?"用户拒绝了 Trakt 授权":e.status==404?"设备码无效，请重试":e.status==409?"设备码已使用，请重新授权":e.status==410?"设备码已过期，请重新授权":safe(e));
-        } catch(Exception e){fail(g,safe(e));}
+            return;
+        } catch(Exception e){fail(g,safe(e));return;}
+        // The device code is consumed: account lookup must never re-enter token polling.
+        try {finishAuthorization(token,false,g);}catch(Exception e){fail(g,safe(e));}
     }
     private void finishAuthorization(JSONObject token,boolean fromBrowser,int g)throws Exception {
         if(!(token.opt("access_token") instanceof String) || token.getString("access_token").trim().isEmpty()
             || !(token.opt("refresh_token") instanceof String) || token.getString("refresh_token").trim().isEmpty())throw new IOException("授权响应缺少令牌");
-        String bearer=token.getString("access_token");
-        JSONObject settings=new JSONObject(http("GET","/users/settings",null,bearer,g,true));
+        completeAuthorization(token,fromBrowser,g,0);
+    }
+    private void completeAuthorization(JSONObject token,boolean fromBrowser,int g,int attempt)throws Exception {
+        require(g);
+        final JSONObject settings;
+        try {
+            // Three total account lookups, including 429s; no nested HTTP retries.
+            settings=new JSONObject(http("GET","/users/settings",null,token.getString("access_token"),g,false));
+        } catch(ApiException e) {
+            if(attempt<2 && ((e.status==429&&e.retryAfter<=60)||e.status>=500)){
+                retryAuthorization(token,fromBrowser,g,attempt+1,e.status==429?Math.max(1,e.retryAfter):2*(attempt+1));return;
+            }
+            throw e;
+        } catch(IOException e) {
+            if(attempt<2){retryAuthorization(token,fromBrowser,g,attempt+1,2*(attempt+1));return;}
+            throw e;
+        }
+        require(g);
         JSONObject user=settings.getJSONObject("user");JSONObject ids=user.getJSONObject("ids");
         String who=ids.optString("uuid",ids.optString("slug",user.optString("username")));
         if(who.length()==0)throw new IOException("Trakt 未返回账号标识");
         synchronized(this){require(g);store.clearAccount();memory.clear();saveSession(token,who,user.getString("username"),fromBrowser,g);state=State.CONNECTED;error="";userCode="";verificationUrl="";changed();}
         refresh(null);
+    }
+    private synchronized void retryAuthorization(JSONObject token,boolean fromBrowser,int g,int attempt,int delay)throws IOException {
+        require(g);
+        // Reuse the cancellation handle so cancel/re-authorize also drops retained tokens.
+        pollTask=worker.schedule(()->{try {completeAuthorization(token,fromBrowser,g,attempt);}catch(Exception e){fail(g,safe(e));}},delay,TimeUnit.SECONDS);
     }
     private synchronized void saveSession(JSONObject token,String who,String name,boolean fromBrowser,int g) throws Exception {
         require(g);long expiry=System.currentTimeMillis()+Math.max(0,token.optLong("expires_in",0))*1000L;

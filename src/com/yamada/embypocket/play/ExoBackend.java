@@ -339,8 +339,9 @@ public class ExoBackend extends PlaybackBackend implements Player.Listener {
         androidx.media3.common.TrackSelectionParameters.Builder b =
                 player.getTrackSelectionParameters().buildUpon();
         if (index < 0) {
-            b.setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false);
+            b.setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true);
         } else {
+            b.setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false);
             int n = 0;
             for (androidx.media3.common.Tracks.Group g : player.getCurrentTracks().getGroups()) {
                 if (g.getType() != C.TRACK_TYPE_AUDIO) continue;
@@ -639,8 +640,8 @@ public class ExoBackend extends PlaybackBackend implements Player.Listener {
  * position and the surface.
  *
  * Renderer order matters: the extension is appended AFTER the default MediaCodec renderer,
- * so hardware still wins whenever it can actually decode. ExtensionRendererMode.ON means
- * "use it when MediaCodec has no decoder", never as a first choice.
+ * so hardware still wins whenever it can actually decode. The superclass extension hook is
+ * disabled to prevent its reflective FFmpeg insertion from duplicating our direct renderer.
  *
  * Construction is guarded: if the native library is missing the factory silently keeps
  * working with MediaCodec only, instead of taking the whole player down.
@@ -649,7 +650,7 @@ class FfmpegRenderersFactory extends DefaultRenderersFactory {
 
     FfmpegRenderersFactory(Context context) {
         super(context);
-        setExtensionRendererMode(EXTENSION_RENDERER_MODE_ON);
+        setExtensionRendererMode(EXTENSION_RENDERER_MODE_OFF);
     }
 
     @Override
@@ -662,11 +663,9 @@ class FfmpegRenderersFactory extends DefaultRenderersFactory {
                                        java.util.ArrayList<Renderer> out) {
         super.buildAudioRenderers(context, extensionRendererMode, mediaCodecSelector,
                 enableDecoderFallback, audioSink, eventHandler, eventListener, out);
-        if (extensionRendererMode == EXTENSION_RENDERER_MODE_OFF) return;
-        int index = out.size();
-        if (extensionRendererMode == EXTENSION_RENDERER_MODE_PREFER) index--;
+        // Parent extension mode is OFF; append exactly one FFmpeg renderer after platform codecs.
         try {
-            out.add(index, new androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer(
+            out.add(new androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer(
                     eventHandler, eventListener, audioSink));
             android.util.Log.i("ExoRenderers", "FfmpegAudioRenderer attached");
         } catch (Throwable t) {

@@ -2,6 +2,7 @@ package com.yamada.embypocket;
 
 import android.content.Context;
 import java.io.BufferedReader;
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -102,9 +103,8 @@ public final class ChineseConverter {
 
     private void load(Map<String, String> target, String name) throws IOException {
         int chars = 0, lines = 0, accepted = 0;
-        try (InputStream in = loader.open("opencc/" + name + ".txt.gz");
-             GZIPInputStream gzip = new GZIPInputStream(in);
-             BufferedReader reader = new BufferedReader(new InputStreamReader(gzip, StandardCharsets.UTF_8))) {
+        try (InputStream in = openDictionary(name);
+             BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
             String line;
             while ((line = reader.readLine()) != null) {
                 if (++lines > 100000 || (chars += line.length()) > 4000000 || line.length() > 1024)
@@ -122,6 +122,15 @@ public final class ChineseConverter {
             }
         }
         if (accepted == 0) throw new IOException("Empty OpenCC dictionary");
+    }
+
+    /** AAPT removes .gz from packaged assets after expanding them; test loaders may retain gzip. */
+    private InputStream openDictionary(String name) throws IOException {
+        try {
+            return loader.open("opencc/" + name + ".txt");
+        } catch (FileNotFoundException packagedName) {
+            return new GZIPInputStream(loader.open("opencc/" + name + ".txt.gz"));
+        }
     }
 
     private static final class Dictionary {

@@ -23,30 +23,62 @@ public final class Store {
 
     public synchronized void load() {
         try {
-            java.io.File f = file();
-            if (!f.exists()) { root = new JSONObject(); return; }
-            byte[] buf = new byte[(int) f.length()];
-            java.io.FileInputStream in = new java.io.FileInputStream(f);
-            int off = 0;
-            while (off < buf.length) {
-                int n = in.read(buf, off, buf.length - off);
-                if (n <= 0) break;
-                off += n;
-            }
-            in.close();
-            root = new JSONObject(new String(buf, 0, off, "UTF-8"));
+            // AtomicFile also recovers an interrupted write's backup on API 23.
+            byte[] bytes = new android.util.AtomicFile(file()).readFully();
+            root = new JSONObject(new String(bytes, "UTF-8"));
         } catch (Exception e) {
             root = new JSONObject();
         }
     }
 
     public synchronized void save() {
+        writeSnapshot(root);
+    }
+
+    /** Called under this Store's monitor. Never publishes a partially written JSON file. */
+    private boolean writeSnapshot(JSONObject next) {
+        android.util.AtomicFile atomic = new android.util.AtomicFile(file());
+        java.io.FileOutputStream out = null;
         try {
-            java.io.FileOutputStream out = new java.io.FileOutputStream(file());
-            out.write(root.toString().getBytes("UTF-8"));
+            byte[] bytes = next.toString().getBytes("UTF-8");
+            out = atomic.startWrite();
+            out.write(bytes);
             out.flush();
-            out.close();
-        } catch (Exception ignored) {}
+            out.getFD().sync();
+            atomic.finishWrite(out);
+            out = null;
+            return true;
+        } catch (Exception e) {
+            if (out != null) atomic.failWrite(out);
+            return false;
+        }
+    }
+
+    /** Pairing commit: record and optional selection land together before root changes. */
+    public synchronized boolean putServerChecked(Server server, boolean selectAsCurrent) {
+        if (server == null || server.id == null || server.id.isEmpty() || ServerBlock.blocked(server)) return false;
+        try {
+            JSONObject next = new JSONObject(root.toString());
+            JSONArray records = new JSONArray();
+            boolean replaced = false;
+            for (Server existing : servers()) {
+                if (server.id.equals(existing.id)) { records.put(server.toJson()); replaced = true; }
+                else records.put(existing.toJson());
+            }
+            if (!replaced) records.put(server.toJson());
+            next.put("servers", records);
+            if (selectAsCurrent) {
+                JSONObject settings = next.optJSONObject("settings");
+                if (settings == null) settings = new JSONObject();
+                settings.put("last_server_id", server.id);
+                next.put("settings", settings);
+            }
+            if (!writeSnapshot(next)) return false;
+            root = next;
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     // ------------------------------------------------------------- servers

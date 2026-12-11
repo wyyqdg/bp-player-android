@@ -15,17 +15,23 @@ final class ContinueRow {
     private ContinueRow() {}
 
     static View make(Context c, Server s, JSONObject item, Runnable click, View.OnLongClickListener hold) {
+        return make(c, s, item, 0, click, hold);
+    }
+
+    static View make(Context c, Server s, JSONObject item, int cardWidth, Runnable click, View.OnLongClickListener hold) {
         if (item == null) item = new JSONObject();
+        boolean tv = TvUi.isTv(c) && cardWidth > 0;
         Theme t = Theme.get();
         Glass.Panel shell = WatchViews.panel(c);
         LinearLayout row = new LinearLayout(c);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        int pad = Ui.dp(c, 10);
+        int pad = Ui.dp(c, tv ? 0 : 10);
         row.setPadding(pad, pad, pad, pad);
+        if (tv) row.setOrientation(LinearLayout.VERTICAL);
 
-        int width = Math.min(Ui.dp(c, 146), Math.round(c.getResources().getDisplayMetrics().widthPixels * .36f));
+        int width = tv ? cardWidth : Math.min(Ui.dp(c, 146), Math.round(c.getResources().getDisplayMetrics().widthPixels * .36f));
         FrameLayout thumb = new FrameLayout(c);
-        thumb.setBackground(Ui.roundStroke(t.card, Ui.dp(c, 12), Math.max(1, Ui.dp(c, 0.7f)), Ui.alpha(Ui.TEXT, 0.08f)));
+        thumb.setBackground(Ui.roundStroke(t.card, Ui.dp(c, tv?14:12), Math.max(1, Ui.dp(c, 0.7f)), Ui.alpha(Ui.TEXT, 0.08f)));
         thumb.setClipToOutline(true);
         row.addView(thumb, width, Math.round(width * 9f / 16));
 
@@ -48,7 +54,7 @@ final class ContinueRow {
             String stamp = sec >= 3600 ? String.format(Locale.ROOT, "%d:%02d:%02d", sec/3600, sec/60%60, sec%60)
                     : String.format(Locale.ROOT, "%d:%02d", sec/60, sec%60);
             int inset = Ui.dp(c, 6);
-            TextView time = label(c, stamp, 10, 0xFFF3F5FA, 1);
+            TextView time = label(c, stamp, tv ? 12 : 10, 0xFFF3F5FA, 1);
             time.setTypeface(Typeface.DEFAULT_BOLD);
             time.setPadding(Ui.dp(c, 6), Ui.dp(c, 2), Ui.dp(c, 6), Ui.dp(c, 2));
             time.setBackground(Ui.round(0xA60D0E12, Ui.dp(c, 5)));
@@ -71,28 +77,30 @@ final class ContinueRow {
 
         LinearLayout details = new LinearLayout(c);
         details.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout.LayoutParams dp = new LinearLayout.LayoutParams(0, -2, 1);
-        dp.leftMargin = Ui.dp(c, 12);
+        LinearLayout.LayoutParams dp = tv ? new LinearLayout.LayoutParams(-1, -2) : new LinearLayout.LayoutParams(0, -2, 1);
+        dp.leftMargin = tv ? 0 : Ui.dp(c, 12);
+        if (tv) details.setPadding(Ui.dp(c, 14), Ui.dp(c, 11), Ui.dp(c, 14), Ui.dp(c, 13));
         row.addView(details, dp);
 
         String title = field(item, "SeriesName");
         if (title.isEmpty()) title = field(item, "Name");
-        TextView heading = label(c, title.isEmpty() ? "未命名" : title, 15, t.text, 1);
+        TextView heading = label(c, title.isEmpty() ? "未命名" : title, tv ? 19 : 15, t.text, 1);
         heading.setTypeface(Typeface.DEFAULT_BOLD);
         details.addView(heading);
 
         String sub = ResumeData.subtitle(item);
         if (!sub.isEmpty()) {
-            addBelow(details, label(c, sub, 12, t.accentText, 1));
+            addBelow(details, label(c, sub, tv ? 15 : 12, t.accentText, 1));
         }
 
         String meta = ServerLabels.displayName(s);
         double rating = item.optDouble("CommunityRating", Double.NaN);
         if (rating > 0 && rating <= 10) meta += String.format(Locale.ROOT, "  ·  ★ %.1f", rating);
         if (total > 0) meta += "  ·  " + Math.max(1L, Math.round(total / 600000000.0)) + "m";
-        addBelow(details, label(c, meta, 11.5f, t.textDim, 1));
+        addBelow(details, label(c, meta, tv ? 14 : 11.5f, t.textDim, 1));
 
         shell.addView(row, new FrameLayout.LayoutParams(-1, -2));
+        shell.setContentDescription(ResumeData.title(item)+"，"+ResumeData.subtitle(item)+"，"+ServerLabels.displayName(s)+"，长按管理追更");
         shell.setClickable(click != null);
         shell.setFocusable(click != null || hold != null);
         if (click != null) shell.setOnClickListener(v -> click.run());

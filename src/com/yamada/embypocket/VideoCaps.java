@@ -28,8 +28,8 @@ final class VideoCaps {
 
     /** Largest decodable frame as {width, height}; falls back to 1080p when unknown. */
     static synchronized int[] maxFrame() {
-        if (cachedSize == null) cachedSize = clampToPanel(buildMaxFrame());
-        return cachedSize;
+        if (cachedSize == null) cachedSize = buildMaxFrame();
+        return copy(cachedSize);
     }
 
     private static final String[][] MIME_TO_EMBY = {
@@ -68,41 +68,24 @@ final class VideoCaps {
     static synchronized int[] maxFrameFor(String embyCodec) {
         String key = embyCodec == null ? "" : embyCodec.trim().toLowerCase();
         if (key.isEmpty()) return maxFrame();
-        if (cachedPerCodec.containsKey(key)) return cachedPerCodec.get(key);
-        int[] size = buildMaxFrameFor(key);
-        if (size == null) size = maxFrame();
-        size = clampToPanel(size);
-        cachedPerCodec.put(key, size);
-        return size;
+        int[] size = cachedPerCodec.get(key);
+        if (size == null) {
+            size = buildMaxFrameFor(key);
+            if (size == null) size = buildMaxFrame();
+            cachedPerCodec.put(key, size);
+        }
+        return copy(size);
     }
 
     /**
-     * Never advertise more than the panel can show.
+     * Decode capability, never display capability.
      *
-     * A 1080p television has no use for a 3840x2076 frame: decoding it costs the box a 4K
-     * pipeline it cannot run, and the file then fails inside the decoder (coded height 2076
-     * is not codec-aligned even though the advertised range covers 2160). Capping the
-     * profile at the display size makes the server transcode 4K sources down instead.
-     * Phones keep the probed capability, so the phone build behaves exactly as before.
+     * A 1080p television can still decode 4096x2160: the decoder writes frames the scaler
+     * then fits to the panel. Capping the profile at the panel makes the server transcode
+     * 4K sources the device could decode, so the probed decoder size is preserved as-is.
      */
-    private static int[] clampToPanel(int[] size) {
-        try {
-            android.content.Context c = PocketApp.ctx();
-            if (c == null || size == null || !TvUi.isTv(c)) return size;
-            android.util.DisplayMetrics dm = c.getResources().getDisplayMetrics();
-            if (dm == null || dm.widthPixels <= 0 || dm.heightPixels <= 0) return size;
-            int w = Math.min(size[0], dm.widthPixels);
-            int h = Math.min(size[1], dm.heightPixels);
-            // A 4K panel decodes both UHD (3840x2160) and DCI 4K (4096x2160), so a
-            // 3840-wide panel must not reject a 4096-wide file.
-            if (h >= 2160) {
-                w = Math.max(w, Math.min(size[0], 4096));
-                h = Math.max(h, Math.min(size[1], 2160));
-            }
-            return new int[] { w, h };
-        } catch (Throwable t) {
-            return size;
-        }
+    private static int[] copy(int[] size) {
+        return size == null ? null : size.clone();
     }
 
     private static final java.util.HashMap<String, int[]> cachedPerCodec = new java.util.HashMap<>();

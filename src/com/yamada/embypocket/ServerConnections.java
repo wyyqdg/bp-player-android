@@ -75,9 +75,11 @@ final class ServerConnections {
                         states.put(trustId,READY);
                         listener.changed(trustId,READY);
                     }else{
-                        // Token kept but the server does not answer: show it as failed (red).
-                        states.put(trustId,FAILED);
-                        listener.changed(trustId,FAILED);
+                        // Items/Counts is optional display metadata. Emby-compatible servers can
+                        // deny or omit it while playback remains usable, so a failed count probe
+                        // must not poison the authenticated server state or paint the switcher red.
+                        states.put(trustId,READY);
+                        listener.changed(trustId,READY);
                     }
                 });
             });

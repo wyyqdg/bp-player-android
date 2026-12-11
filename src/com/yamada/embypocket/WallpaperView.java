@@ -24,8 +24,6 @@ final class WallpaperView extends View {
     private Bitmap bitmap;
     private String requested = "";
     private int generation, scrollOffset;
-    private int previewBg; // opaque palette colour; zero means committed theme
-    void previewBackground(int color){if(previewBg!=color){previewBg=color;visualRevision++;invalidate();}}
     private long visualRevision;
     long visualRevision(){return visualRevision;}
     private final Runnable load = () -> requestBitmap();
@@ -33,7 +31,6 @@ final class WallpaperView extends View {
     WallpaperView(Context context) { super(context); UiStyle.role(this, "wallpaper"); }
 
     void sync() {
-        previewBg=0;
         Theme theme = Theme.get();
         dim.setColor(Color.argb(Math.round(bound(theme.wallDim, 0f, .95f) * 255f), 0, 0, 0));
         String path = theme.wallpaper == null ? "" : theme.wallpaper;
@@ -119,7 +116,7 @@ final class WallpaperView extends View {
 
     @Override protected void onDraw(Canvas canvas) {
         Theme theme = Theme.get();
-        canvas.drawColor(previewBg!=0?previewBg:theme.bg);
+        canvas.drawColor(theme.bg);
         Bitmap image = bitmap;
         if (image == null || image.isRecycled() || getWidth() <= 0 || getHeight() <= 0) return;
         int vw = getWidth(), vh = getHeight(), bw = image.getWidth(), bh = image.getHeight();

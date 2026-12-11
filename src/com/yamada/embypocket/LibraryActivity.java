@@ -53,15 +53,21 @@ public class LibraryActivity extends TvActivity {
     private LinearLayout headerRow;
     private String geometryKey = "";
     private long styledRevision = -1;
+    private int measuredGridWidth;
+    private int layoutColumns;
+    private final Runnable tvReflow = () -> { if (!isFinishing()) applyLayoutStyle(); };
 
     private void applyLayoutStyle() {
         if (grid == null) return;
         StyleTokens style = Theme.get().style;
-        int pad = Math.max(0, Ui.pagePad(this));
+        boolean tv = TvUi.isTv(this);
+        int width = TvHomeLayout.pageWidth(this, measuredGridWidth);
+        int pad = tv ? TvHomeLayout.padding(this, width) : Math.max(0, Ui.pagePad(this));
         grid.setPadding(pad, Ui.gap(this, 14), pad, 0);
         if (headerRow != null) headerRow.setPadding(pad, Ui.gap(this, 10), pad, Ui.gap(this, 10));
         String key = style.gridColumns + ":" + style.pagePadding + ":" + style.cardGap
-                + ":" + style.spacingScale + ":" + style.posterAspect + ":" + style.showPosterTitles;
+                + ":" + style.spacingScale + ":" + style.posterAspect + ":" + style.showPosterTitles
+                + (tv ? ":"+width+":"+Theme.revision() : "");
         if (!key.equals(geometryKey)) {
             geometryKey = key;
             renderGrid();
@@ -71,6 +77,11 @@ public class LibraryActivity extends TvActivity {
     }
 
     private int columns() {
+        if (TvUi.isTv(this)) {
+            int available = TvHomeLayout.contentWidth(this, measuredGridWidth);
+            int gap = Math.max(0, Ui.gap(this, Theme.get().style.cardGap));
+            return Math.max(1, Math.min(6, (available + gap) / (Ui.dp(this, 150) + gap)));
+        }
         int available = getResources().getDisplayMetrics().widthPixels
                 - 2 * Math.max(Ui.dp(this, 14), Ui.pagePad(this))
                 - 2 * LayoutConfig.sideInset(this, getResources().getDisplayMetrics().widthPixels);
@@ -80,11 +91,14 @@ public class LibraryActivity extends TvActivity {
 
     /** Count items, not row Views: pagination remains correct for every column count. */
     private void renderGrid() {
+        TvHomeFocus.State saved = TvHomeFocus.capture(grid, scroll);
         grid.removeAllViews();
         renderedCount = 0;
         lastRow = null;
+        layoutColumns = columns();
         appendGrid();
         if (done) padLastRow();
+        TvHomeFocus.restore(grid, scroll, saved);
     }
 
     /**
@@ -97,6 +111,8 @@ public class LibraryActivity extends TvActivity {
      */
     private void appendGrid() {
         int columns = columns();
+        if (TvUi.isTv(this) && renderedCount > 0 && layoutColumns != columns) { renderGrid(); return; }
+        layoutColumns = columns;
         for (int i = renderedCount; i < loadedItems.size(); i++) {
             if (lastRow == null || lastRow.getChildCount() >= columns) {
                 lastRow = new LinearLayout(this);
@@ -110,6 +126,15 @@ public class LibraryActivity extends TvActivity {
         }
         renderedCount = loadedItems.size();
         UiStyle.applyTree(grid, "library");
+        if (TvUi.isTv(this)) {
+            TvUi.decorate(grid);
+            List<List<View>> rows = new ArrayList<>();
+            for (int i=0;i<grid.getChildCount();i++) {
+                List<View> targets=TvHomeFocus.targets(grid.getChildAt(i));
+                if (!targets.isEmpty()) rows.add(targets);
+            }
+            TvHomeFocus.linkRows(rows);
+        }
     }
 
     /** Only the very last row is padded, and only once nothing else is coming. */
@@ -158,10 +183,16 @@ public class LibraryActivity extends TvActivity {
                 + LayoutConfig.sideInset(this, getResources().getDisplayMetrics().widthPixels);
         grid.setPadding(hPad, Ui.dp(this, 12), hPad, 0);
         col.addView(grid);
+        if (TvUi.isTv(this)) grid.addOnLayoutChangeListener((v,l,t,r,bottom,ol,ot,or,ob) -> {
+            int width=r-l;
+            if (width>0 && width!=measuredGridWidth) {
+                measuredGridWidth=width;grid.removeCallbacks(tvReflow);grid.post(tvReflow);
+            }
+        });
 
         footNote = new TextView(this);
         footNote.setTextColor(Ui.TEXT_MUTE);
-        footNote.setTextSize(12);
+        footNote.setTextSize(TvUi.isTv(this)?14:12);
         UiStyle.role(footNote, "library.caption");
         footNote.setGravity(Gravity.CENTER);
         footNote.setPadding(0, Ui.dp(this, 22), 0, Ui.dp(this, 40));
@@ -196,7 +227,7 @@ public class LibraryActivity extends TvActivity {
         TextView t = new TextView(this);
         t.setText(text == null || text.isEmpty() ? "媒体库" : text);
         t.setTextColor(Ui.TEXT);
-        t.setTextSize(22);
+        t.setTextSize(TvUi.isTv(this)?26:22);
         t.setTypeface(null, Typeface.BOLD);
         UiStyle.role(t, "library.title");
         t.setMaxLines(1);
@@ -256,7 +287,7 @@ public class LibraryActivity extends TvActivity {
             } catch (Exception ignored) {}
             final JSONObject r = resp;
             ui.post(() -> {
-                if (token != loadToken) return;
+                if (token != loadToken || isFinishing() || isDestroyed()) return;
                 loading = false;
                 apply(r, from);
             });
@@ -393,13 +424,15 @@ public class LibraryActivity extends TvActivity {
             });
         }
 
+        TvHomeFocus.bind(box,"library:"+server.id+":"+id);
+        box.setContentDescription(name+"，查看详情");
         box.setOnClickListener(v -> DetailActivity.open(this, server.id, id, name));
         col.addView(box);
 
         TextView t = new TextView(this);
         t.setText(name);
         t.setTextColor(Ui.TEXT);
-        t.setTextSize(12);
+        t.setTextSize(TvUi.isTv(this)?17:12);
         UiStyle.role(t, "library.caption");
         t.setVisibility(Theme.get().style.showPosterTitles ? View.VISIBLE : View.GONE);
         t.setMaxLines(2);

@@ -36,10 +36,17 @@ final class GlassSheet {
     private final LinearLayout card;
     private final LinearLayout body;
     private final Context ctx;
+    private final boolean television;
+    private final ScrollView scroller;
+    private final View returnFocus;
+    private View preferredFocus;
     private boolean dismissing;
 
     private GlassSheet(Context ctx, String title, String subtitle) {
         this.ctx = ctx;
+        television = TvUi.isTv(ctx);
+        android.app.Activity activity = hostActivity(ctx);
+        returnFocus = activity == null ? null : activity.getCurrentFocus();
         dialog = new Dialog(ctx, Ui.alertTheme(ctx));
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
 
@@ -58,7 +65,7 @@ final class GlassSheet {
         View handle = new View(ctx);
         handle.setBackground(Ui.round(Ui.alpha(Ui.TEXT, 0.22f), Ui.dp(ctx, 2)));
         handleWrap.addView(handle, new FrameLayout.LayoutParams(Ui.dp(ctx, 36), Ui.dp(ctx, 4), Gravity.CENTER));
-        card.addView(handleWrap, new LinearLayout.LayoutParams(-1, -2));
+        if (!television) card.addView(handleWrap, new LinearLayout.LayoutParams(-1, -2));
 
         // Velocity-aware drag-to-dismiss gesture on handle
         final float[] downY = {0f};
@@ -97,15 +104,15 @@ final class GlassSheet {
             return false;
         });
 
-        int pad = Ui.dp(ctx, 20);
+        int pad = Ui.dp(ctx, television ? 26 : 20);
         if (title != null && !title.isEmpty()) {
             LinearLayout head = new LinearLayout(ctx);
             head.setOrientation(LinearLayout.VERTICAL);
-            head.setPadding(pad, Ui.dp(ctx, 4), pad, Ui.dp(ctx, 10));
+            head.setPadding(pad, Ui.dp(ctx, television ? 22 : 4), pad, Ui.dp(ctx, 10));
             TextView tv = new TextView(ctx);
             tv.setText(title);
             tv.setTextColor(Ui.TEXT);
-            tv.setTextSize(19);
+            tv.setTextSize(television ? 24 : 19);
             tv.setTypeface(UiStyle.typeface(ctx, true));
             tv.setIncludeFontPadding(false);
             tv.setMaxLines(2);
@@ -115,7 +122,7 @@ final class GlassSheet {
                 TextView sub = new TextView(ctx);
                 sub.setText(subtitle);
                 sub.setTextColor(Ui.TEXT_MUTE);
-                sub.setTextSize(12);
+                sub.setTextSize(television ? 15 : 12);
                 sub.setIncludeFontPadding(false);
                 sub.setPadding(0, Ui.dp(ctx, 5), 0, 0);
                 head.addView(sub);
@@ -123,8 +130,18 @@ final class GlassSheet {
             card.addView(head);
         }
 
-        ScrollView scroll = new ScrollView(ctx);
+        scroller = new ScrollView(ctx);
+        ScrollView scroll = scroller;
         scroll.setVerticalScrollBarEnabled(false);
+        if (television) {
+            card.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
+            scroll.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
+            scroll.setFocusable(false);
+            dialog.setOnDismissListener(d -> {
+                if (returnFocus != null && returnFocus.isAttachedToWindow() && returnFocus.isShown() && returnFocus.isEnabled())
+                    returnFocus.requestFocus();
+            });
+        }
         body = new LinearLayout(ctx);
         body.setOrientation(LinearLayout.VERTICAL);
         body.setPadding(Ui.dp(ctx, 14), 0, Ui.dp(ctx, 14), Ui.dp(ctx, 14));
@@ -136,6 +153,17 @@ final class GlassSheet {
         GlassSheet sheet = new GlassSheet(ctx, title, subtitle);
         if (content != null) {
             sheet.body.addView(content, new LinearLayout.LayoutParams(-1, -2));
+        }
+        sheet.show();
+        return sheet.dialog;
+    }
+
+    static Dialog showCustomRows(Context ctx, String title, String subtitle, java.util.List<? extends View> rows) {
+        GlassSheet sheet = new GlassSheet(ctx, title, subtitle);
+        if (rows != null) {
+            for (View row : rows) {
+                if (row != null) sheet.body.addView(row, new LinearLayout.LayoutParams(-1, -2));
+            }
         }
         sheet.show();
         return sheet.dialog;
@@ -170,8 +198,10 @@ final class GlassSheet {
     private void addOption(String label, boolean selected, boolean showCheck, Runnable onClick) {
         LinearLayout row = new LinearLayout(ctx);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setMinimumHeight(Ui.dp(ctx, 50));
-        row.setPadding(Ui.dp(ctx, 14), Ui.dp(ctx, 11), Ui.dp(ctx, 14), Ui.dp(ctx, 11));
+        row.setMinimumHeight(Ui.dp(ctx, television ? 64 : 50));
+        row.setPadding(Ui.dp(ctx, 14), Ui.dp(ctx, television ? 14 : 11), Ui.dp(ctx, 14), Ui.dp(ctx, television ? 14 : 11));
+        row.setContentDescription(label + (selected ? "，已选中" : ""));
+        if (preferredFocus == null || selected) preferredFocus = row;
         int bg = selected ? Ui.alpha(Ui.ACCENT, 0.14f) : Ui.alpha(Ui.TEXT, 0.045f);
         row.setBackground(new RippleDrawable(
                 ColorStateList.valueOf(Ui.alpha(Ui.TEXT, 0.12f)),
@@ -183,7 +213,7 @@ final class GlassSheet {
 
         TextView tv = new TextView(ctx);
         tv.setText(label);
-        tv.setTextSize(15);
+        tv.setTextSize(television ? 18 : 15);
         tv.setTextColor(selected ? Theme.get().accentText : Ui.TEXT);
         tv.setTypeface(UiStyle.typeface(ctx, selected));
         tv.setIncludeFontPadding(false);
@@ -209,10 +239,11 @@ final class GlassSheet {
     private void addCancel() {
         TextView cancel = new TextView(ctx);
         cancel.setText("取消");
-        cancel.setTextSize(14.5f);
+        cancel.setTextSize(television ? 17 : 14.5f);
+        cancel.setFocusable(true);
+        cancel.setMinimumHeight(Ui.dp(ctx, television ? 60 : 46));
         cancel.setTextColor(Ui.TEXT_DIM);
         cancel.setGravity(Gravity.CENTER);
-        cancel.setMinimumHeight(Ui.dp(ctx, 46));
         cancel.setBackground(new RippleDrawable(
                 ColorStateList.valueOf(Ui.alpha(Ui.TEXT, 0.10f)),
                 Ui.round(Ui.alpha(Ui.TEXT, 0.06f), Ui.dp(ctx, 14)),
@@ -223,30 +254,73 @@ final class GlassSheet {
         body.addView(cancel, lp);
     }
 
+    private static android.app.Activity hostActivity(Context context) {
+        for (int i = 0; i < 10 && context != null; i++) {
+            if (context instanceof android.app.Activity) return (android.app.Activity)context;
+            if (!(context instanceof android.content.ContextWrapper)) break;
+            Context base = ((android.content.ContextWrapper)context).getBaseContext();
+            if (base == context) break;
+            context = base;
+        }
+        return null;
+    }
+
+    private void prepareTvFocus() {
+        View first = null, previous = null;
+        for (int i = 0; i < body.getChildCount(); i++) {
+            View row = body.getChildAt(i);
+            if (!row.isClickable() || !row.isEnabled()) continue;
+            if (row.getId() == View.NO_ID) row.setId(View.generateViewId());
+            if (first == null) first = row;
+            row.setNextFocusLeftId(row.getId());row.setNextFocusRightId(row.getId());
+            row.setNextFocusUpId(previous == null ? row.getId() : previous.getId());
+            if (previous != null) previous.setNextFocusDownId(row.getId());
+            previous = row;
+        }
+        if (previous != null) previous.setNextFocusDownId(previous.getId());
+        TvUi.decorate(card);
+        View target = preferredFocus == null ? first : preferredFocus;
+        if (target != null) {
+            target.requestFocus();
+            android.graphics.Rect rect = new android.graphics.Rect();target.getDrawingRect(rect);
+            target.requestRectangleOnScreen(rect, true);
+        }
+    }
+
     private void show() {
         dialog.setContentView(card);
         Window w = dialog.getWindow();
         if (w != null) {
             w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-            w.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+            w.setGravity(television ? Gravity.CENTER : Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
             w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
             w.setDimAmount(0.55f);
         }
         dialog.show();
         if (w != null) {
-            int maxW = Math.min(Ui.dp(ctx, 460), ctx.getResources().getDisplayMetrics().widthPixels - Ui.dp(ctx, 20));
-            w.setLayout(maxW, ViewGroup.LayoutParams.WRAP_CONTENT);
+            android.app.Activity activity = hostActivity(ctx);
+            View host = activity == null ? null : activity.getWindow().getDecorView();
+            int availableW = host != null && host.getWidth() > 0 ? host.getWidth() : ctx.getResources().getDisplayMetrics().widthPixels;
+            int availableH = host != null && host.getHeight() > 0 ? host.getHeight() : ctx.getResources().getDisplayMetrics().heightPixels;
+            int maxW = Math.min(Ui.dp(ctx, television ? 560 : 460), Math.max(1, availableW - Ui.dp(ctx, television ? 48 : 20)));
+            if (television) {
+                int maxH = Math.max(1, availableH - Ui.dp(ctx, 64));
+                card.measure(View.MeasureSpec.makeMeasureSpec(maxW, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(maxH, View.MeasureSpec.AT_MOST));
+                w.setLayout(maxW, Math.min(maxH, card.getMeasuredHeight()));
+                w.getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_FULLSCREEN
+                        | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+                card.post(this::prepareTvFocus);
+            } else w.setLayout(maxW, ViewGroup.LayoutParams.WRAP_CONTENT);
             WindowManager.LayoutParams lp = w.getAttributes();
-            lp.y = Ui.dp(ctx, 10);
+            lp.y = Ui.dp(ctx, television ? 0 : 10);
             w.setAttributes(lp);
         }
         if (Theme.get().style.animations) {
-            card.setTranslationY(Ui.dp(ctx, 36));
+            card.setTranslationY(Ui.dp(ctx, television ? 12 : 36));
             card.setAlpha(0f);
             card.animate().translationY(0f).alpha(1f).setDuration(240).setInterpolator(EASE_DRAWER).start();
         } else {
-            card.setAlpha(0f);
-            card.animate().alpha(1f).setDuration(140).start();
+            card.setAlpha(1f);card.setTranslationY(0f);
         }
     }
 

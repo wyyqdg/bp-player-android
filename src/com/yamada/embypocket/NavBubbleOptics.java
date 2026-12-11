@@ -4,6 +4,7 @@ import android.graphics.*;
 import android.view.View;
 
 /** Two bounded optical layers: wallpaper and transparent tab ink. API 33+. */
+@android.annotation.TargetApi(33)
 final class NavBubbleOptics {
     static final String AGSL =
             "uniform shader content; uniform float2 center; uniform float2 radius; uniform float bend; uniform float inkPass;"

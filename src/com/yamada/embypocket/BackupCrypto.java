@@ -58,7 +58,11 @@ final class BackupCrypto {
 
     /** Reverse of {@link #seal}. Throws with a readable message when the password is wrong. */
     static String open(JSONObject root, String password) throws Exception {
+        int version = root.optInt("version", -1);
+        if (version != VERSION) throw new IllegalArgumentException("不支持的加密备份版本");
+        if (!KDF.equals(root.optString("kdf"))) throw new IllegalArgumentException("不支持的加密备份 KDF");
         int iter = root.optInt("iter", ITERATIONS);
+        if (iter <= 0) throw new IllegalArgumentException("加密备份参数无效");
         byte[] salt = B64.decode(root.optString("salt"));
         byte[] nonce = B64.decode(root.optString("nonce"));
         byte[] data = B64.decode(root.optString("data"));

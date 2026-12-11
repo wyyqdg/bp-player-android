@@ -147,6 +147,8 @@ final class CapyBackup {
 
     /** One server row in Capy's shape: address split into host/port/path plus credentials. */
     private static org.json.JSONObject toCapy(Server s, int order) throws Exception {
+        // Capy's primary host/path is the only imported active root. The importer
+        // ignores its route-order field, so serialize the selected effective root here.
         java.net.URL u;
         try { u = new java.net.URL(s.root()); } catch (Exception e) { u = new java.net.URL("https://localhost"); }
         boolean tls = "https".equalsIgnoreCase(u.getProtocol());
@@ -169,22 +171,15 @@ final class CapyBackup {
         o.put("user_id", s.userId == null ? "" : s.userId);
         // Capy 把备用线路存成「字符串形式的 JSON 数组」，写成数组它读不了
         org.json.JSONArray routes = new org.json.JSONArray();
+        // Keep the unselected main root as a route when another line is active.
+        if (s.activeLineId != null && !s.activeLineId.isEmpty()) {
+            routes.put(route(joinRoot(s.url, s.path), "主线路", false));
+        }
         if (s.lines != null) for (Server.Line line : s.lines) {
             if (line == null || line.url == null || line.url.isEmpty()) continue;
-            try {
-                java.net.URL lu = new java.net.URL(line.url);
-                boolean ltls = "https".equalsIgnoreCase(lu.getProtocol());
-                org.json.JSONObject r = new org.json.JSONObject();
-                r.put("name", line.name == null || line.name.isEmpty() ? "备用线路" : line.name);
-                r.put("host", lu.getHost());
-                r.put("port", lu.getPort() > 0 ? lu.getPort() : (ltls ? 443 : 80));
-                r.put("https", ltls);
-                r.put("isUse", line.id != null && line.id.equals(s.activeLineId));
-                r.put("path", lu.getPath() == null || lu.getPath().isEmpty()
-                        ? org.json.JSONObject.NULL : lu.getPath());
-                r.put("isProxy", false);
-                routes.put(r);
-            } catch (Throwable ignored) {}
+            String root = routeRoot(s, line);
+            if (root.equals(s.root())) continue; // primary fields already carry this selected root
+            routes.put(route(root, line.name, false));
         }
         o.put("backup_routes", routes.length() == 0 ? org.json.JSONObject.NULL : routes.toString());
         o.put("route_order", new org.json.JSONArray().put("main"));
@@ -200,6 +195,39 @@ final class CapyBackup {
         o.put("aggregation_match_mode", "externalId");
         o.put("unplayed_reminder_days", 5);
         return o;
+    }
+
+    private static org.json.JSONObject route(String address, String label, boolean selected) throws Exception {
+        java.net.URL u = new java.net.URL(address);
+        boolean tls = "https".equalsIgnoreCase(u.getProtocol());
+        org.json.JSONObject route = new org.json.JSONObject();
+        route.put("name", label == null || label.isEmpty() ? "备用线路" : label);
+        route.put("host", u.getHost());
+        route.put("port", u.getPort() > 0 ? u.getPort() : (tls ? 443 : 80));
+        route.put("https", tls);
+        route.put("isUse", selected);
+        route.put("path", u.getPath() == null || u.getPath().isEmpty() ? org.json.JSONObject.NULL : u.getPath());
+        route.put("isProxy", false);
+        return route;
+    }
+
+    private static String joinRoot(String url, String path) {
+        String base = url == null ? "" : url.trim();
+        while (base.endsWith("/")) base = base.substring(0, base.length() - 1);
+        String suffix = path == null ? "" : path.trim();
+        while (suffix.startsWith("/")) suffix = suffix.substring(1);
+        while (suffix.endsWith("/")) suffix = suffix.substring(0, suffix.length() - 1);
+        return suffix.isEmpty() ? base : base + "/" + suffix;
+    }
+
+    private static String routeRoot(Server server, Server.Line line) {
+        String url = line.url == null ? "" : line.url.trim();
+        while (url.endsWith("/")) url = url.substring(0, url.length() - 1);
+        String path = line.path == null ? "" : line.path.trim();
+        if (!line.reverseProxy && path.isEmpty()) path = server.path == null ? "" : server.path.trim();
+        while (path.startsWith("/")) path = path.substring(1);
+        while (path.endsWith("/")) path = path.substring(0, path.length() - 1);
+        return path.isEmpty() ? url : url + "/" + path;
     }
 
     /** Tries every known key against an explicit nonce. */

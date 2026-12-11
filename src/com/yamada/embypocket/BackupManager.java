@@ -145,6 +145,14 @@ final class BackupManager {
         try {
             return importAny(c, text);
         } catch (IllegalArgumentException e) {
+            // Preserve actionable diagnostics for our own format (wrong password, future version,
+            // or tampered crypto headers); only foreign/unrecognized JSON gets the generic hint.
+            try {
+                JSONObject root = new JSONObject(trimmed);
+                if (BackupCrypto.matches(root) || FORMAT.equals(root.optString("format"))) throw e;
+            } catch (IllegalArgumentException parseOrOwnError) {
+                if (parseOrOwnError == e) throw e;
+            } catch (Throwable ignored) {}
             throw new IllegalArgumentException(name + " 结构未识别（开头：" + head(trimmed) + "）");
         }
     }
@@ -163,16 +171,20 @@ final class BackupManager {
 
     /** Restores our own backup, or imports one from another player if it is not ours. */
     static String importAny(Context c, String text) throws Exception {
-        try {
-            JSONObject root = new JSONObject(text.trim());
-            if (BackupCrypto.matches(root)) {
-                if (pendingPassword == null || pendingPassword.isEmpty()) {
-                    throw new IllegalArgumentException("这个备份已加密，请先输入密码");
-                }
-                return restore(c, BackupCrypto.open(root, pendingPassword));
+        JSONObject root;
+        try { root = new JSONObject(text.trim()); }
+        catch (Throwable ignored) { return importForeign(c, text); }
+
+        // Once our format marker is present, its validation error must never fall through into
+        // the permissive foreign importer. That fallback can otherwise accept a future BP file
+        // by extracting server-shaped records and mutate the store.
+        if (BackupCrypto.matches(root)) {
+            if (pendingPassword == null || pendingPassword.isEmpty()) {
+                throw new IllegalArgumentException("这个备份已加密，请先输入密码");
             }
-            if (FORMAT.equals(root.optString("format"))) return restore(c, text);
-        } catch (Throwable ignored) {}
+            return restore(c, BackupCrypto.open(root, pendingPassword));
+        }
+        if (FORMAT.equals(root.optString("format"))) return restore(c, text);
         return importForeign(c, text);
     }
 

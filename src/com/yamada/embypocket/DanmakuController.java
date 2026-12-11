@@ -26,7 +26,7 @@ final class DanmakuController {
         /* The panel pins the source itself and then refreshes once; reacting here too made a single
            tap search twice and let the two passes race for the same generation token. */
         if(DanmakuSources.KEY_ACTIVE.equals(key))return;
-        if("app_id".equals(key)||"app_secret".equals(key)) {clientInvalid=true;identityChanged=true;}
+        if("app_id".equals(key)||"app_secret".equals(key)||DanmakuSources.KEY_SOURCES.equals(key)) {clientInvalid=true;identityChanged=true;}
         refresh();
     });
     private Future<?> job;
@@ -52,9 +52,17 @@ final class DanmakuController {
     void metadata(String title,int episode,int season) {metadata(title,episode,season,"");}
     void metadata(String title,int episode,int season,String seasonTitle) {
         if(destroyed)return;
-        keyword=title==null?"":title.trim();episodeNumber=Math.max(0,episode);this.season=Math.max(0,season);
-        this.seasonAlias=aliasOf(keyword,seasonTitle);
+        String nextKeyword=title==null?"":title.trim();
+        int nextEpisode=Math.max(0,episode),nextSeason=Math.max(0,season);
+        String nextAlias=aliasOf(nextKeyword,seasonTitle);
+        boolean changed=!metadataReady||!keyword.equals(nextKeyword)||episodeNumber!=nextEpisode
+                ||this.season!=nextSeason||!seasonAlias.equals(nextAlias);
+        if(!changed)return;
+        keyword=nextKeyword;episodeNumber=nextEpisode;this.season=nextSeason;this.seasonAlias=nextAlias;
         metadataReady=true;
+        // A prior episode's overlay must never survive while this episode is being searched,
+        // especially when the mirror has no match for the new metadata.
+        cancel();selectedId=0;selectedLabel="";candidates=new ArrayList<>();truncatedResults=false;view.clear();
         if(DanmakuPrefs.enabled(context)&&!recalled())search(keyword,false);
     }
     /** Mirrors name an arc after its own title ("唐朝诡事录之长安") instead of "第3季".
@@ -87,15 +95,24 @@ final class DanmakuController {
     }
     /** Replays the episode remembered for this source/series/season/episode; false when there is none. */
     private boolean recalled() {
-        String[] memo=DanmakuPrefs.memo(context,source,keyword,season,episodeNumber);
-        if(memo==null)return false;
-        long id;
-        try {id=Long.parseLong(memo[0]);} catch(NumberFormatException invalid) {return false;}
-        if(id<=0)return false;
-        /* The remembered entry may belong to a mirror that has since dropped it; a failed load
-           falls back to a fresh search instead of leaving the video without comments. */
-        load(id,memo[1].isEmpty()?"已记住的弹幕":memo[1],false,true);
-        return true;
+        for(String base:searchBases()){
+            String[] memo=DanmakuPrefs.memo(context,base,keyword,season,episodeNumber);
+            if(memo==null)continue;
+            long id;
+            try {id=Long.parseLong(memo[0]);} catch(NumberFormatException invalid) {continue;}
+            if(id<=0)continue;
+            source=base;
+            load(id,memo[1].isEmpty()?"已记住的弹幕":memo[1],false,true);
+            return true;
+        }
+        return false;
+    }
+    /** Keep a successful fallback until configuration or an explicit pin changes. */
+    private String refreshSource(){
+        List<String> bases=searchBases();
+        if(bases.isEmpty())return "";
+        if(!identityChanged&&bases.contains(source))return source;
+        return bases.get(0);
     }
     private void refresh() {
         if(destroyed)return;
@@ -103,7 +120,7 @@ final class DanmakuController {
         button.setVisibility(enabled?View.VISIBLE:View.GONE);
         view.setEnabled(enabled&&display);
         button.setAlpha(display?1f:.45f);
-        String next=DanmakuSources.primary(context).url;int c=DanmakuPrefs.conversion(context);
+        String next=refreshSource();int c=DanmakuPrefs.conversion(context);
         boolean changedSource=!source.equals(next)||identityChanged,changedConversion=conversion!=c;
         boolean newlyEnabled=enabled&&!wasEnabled;wasEnabled=enabled;identityChanged=false;
         source=next;conversion=c;
@@ -144,7 +161,7 @@ final class DanmakuController {
                 if(index>=0&&index<all.size()) {
                     DanmakuSources.Source next=all.get(index);
                     String url=next.url==null?"":next.url.trim();
-                    if(!url.isEmpty()&&!url.equals(source)) {
+                    if(!url.isEmpty()&&(!url.equals(source)||!url.equals(DanmakuSources.activeUrl(context)))) {
                         DanmakuSources.setActive(context,url);
                         selectedId=0;
                         selectedLabel="";
@@ -152,7 +169,7 @@ final class DanmakuController {
                            search result hands out, and clearing it throws UnsupportedOperationException
                            right in the middle of the tap handler -> instant crash. */
                         candidates=new ArrayList<>();
-                        clientInvalid=true;
+                        clientInvalid=true;identityChanged=true;
                         status="已切换到 "+((next.name==null||next.name.trim().isEmpty())
                                 ?(next.host().isEmpty()?"该弹幕源":next.host()):next.name.trim());
                         /* refresh() already re-runs the match because the pinned source differs
@@ -189,76 +206,127 @@ final class DanmakuController {
         if(destroyed||!DanmakuPrefs.enabled(context))return;
         query=query==null?"":query.trim();
         if(query.isEmpty()) {status="没有剧名，请手动搜索";if(interactive)show();return;}
-        keyword=query;cancel();final int token=generation;final String base=source,text=query;
-        /* Never let the server pre-filter by episode: it numbers episodes per release, so asking for
-           "12" of a show whose third season continues from 125 returns season one's 12th comment set
-           and the real episode is never reachable. The full list is grouped locally instead. */
-        final String wanted="";
-        status=interactive?"正在查找弹幕剧集…":"正在匹配第"+(season>1?season+"季第":"")+episodeNumber+"集弹幕…";
+        keyword=query;cancel();final int token=generation;
+        final String anchor=source,text=query,alias=seasonAlias;
+        final int episode=episodeNumber,seasonNumber=season;
+        final List<String> bases=searchBases();
+        if(bases.isEmpty()){status="请先配置弹幕源";if(interactive)show();return;}
+        status=interactive?"正在查找弹幕剧集…":"正在按顺序匹配第"+(seasonNumber>1?seasonNumber+"季第":"")+episode+"集弹幕…";
         if(interactive)drawer.showMessage("弹幕",status);
         job=worker.submit(()->{
             try {
-                DanmakuApi.SearchResult result=client(base).searchDetailed(text,wanted);
-                List<DanmakuApi.Episode> found=result.episodes;
-                boolean more=result.hasMore;
-                /* Mirrors match whole titles, so a season renamed to its arc ("唐朝诡事录之长安")
-                   is invisible under the series name. Try each alias form, then merge. */
-                String[] arcs=aliasTerms(text,seasonAlias);
-                if(arcs.length>0) {
-                    boolean need=found.isEmpty()
-                            ||automatic(found,text,episodeNumber,season,seasonAlias)==null;
-                    for(int a=0;need&&a<arcs.length;a++) {
-                        final String term=arcs[a];
-                        if(seriesKey(term).equals(seriesKey(text)))continue;
-                        try {
-                            DanmakuApi.SearchResult extra=client(base).searchDetailed(term,wanted);
-                            if(extra!=null&&extra.episodes!=null&&!extra.episodes.isEmpty()) {
-                                List<DanmakuApi.Episode> merged=new ArrayList<>(found);
-                                java.util.Set<Long> seen=new java.util.HashSet<>();
-                                for(DanmakuApi.Episode e:merged)seen.add(e.id);
-                                for(DanmakuApi.Episode e:extra.episodes)
-                                    if(seen.add(e.id))merged.add(e);
-                                /* Only adopt the arc results once they actually contain this episode,
-                                   otherwise a wrong pairing could outrank the real series. */
-                                if(automatic(merged,text,episodeNumber,season,seasonAlias)!=null) {
-                                    found=merged;
-                                    more=more||extra.hasMore;
-                                    break;
-                                }
-                            }
-                        } catch(Exception ignored) {}
-                    }
-                }
-                final List<DanmakuApi.Episode> list=found;final boolean truncated=more;
+                final SearchOutcome result=searchAcross(bases,text,episode,seasonNumber,alias,interactive,token,anchor);
                 ui.post(()->{
-                    if(!valid(token,base))return;
-                    truncatedResults=truncated;
-                    candidates=new ArrayList<>(list);
+                    if(!valid(token,anchor))return;
+                    // Episode IDs are local to each source. Keep one source's list together.
+                    source=result.base;
+                    truncatedResults=result.result.hasMore;
+                    candidates=new ArrayList<>(result.result.episodes);
                     if(interactive) {
-                        status=list.isEmpty()?"未找到对应剧集，可换剧名搜索":"找到 "+list.size()+" 个剧集，选择后加载";
-                        if(list.isEmpty())show();else choose();
+                        status=candidates.isEmpty()?"未找到对应剧集，可换剧名搜索":"找到 "+candidates.size()+" 个剧集，选择后加载";
+                        if(candidates.isEmpty())show();else choose();
                         return;
                     }
-                    /* Auto path: play the best hit straight away; when nothing matches, stay silent
-                       instead of opening a picker over the video. The user can still pick manually. */
-                    DanmakuApi.Episode unique=automatic(list,text,episodeNumber,season,seasonAlias);
-                    if(unique!=null) {
-                        load(unique.id,label(unique),false);
-                    } else {
-                        status=list.isEmpty()?"未找到对应剧集弹幕"
-                                :"第"+(season>1?season+"季第":"")+episodeNumber+"集无匹配弹幕，可在弹幕面板自选";
-                    }
+                    DanmakuApi.Episode unique=result.result.hasMore?null:
+                            automatic(candidates,text,episode,seasonNumber,alias);
+                    if(unique!=null)load(unique.id,label(unique),false);
+                    else status=candidates.isEmpty()?"未找到对应剧集弹幕"
+                            :"第"+(seasonNumber>1?seasonNumber+"季第":"")+episode+"集无完整匹配弹幕，可在弹幕面板自选";
                 });
-            } catch(Exception e) {ui.post(()->{if(valid(token,base)){status=error(e);if(interactive)show();}});}
+            }catch(Exception e){ui.post(()->{if(valid(token,anchor)){status=error(e);if(interactive)show();}});}
         });
+    }
+
+    private List<String> searchBases(){
+        java.util.LinkedHashSet<String> ordered=new java.util.LinkedHashSet<>();
+        List<DanmakuSources.Source> all=DanmakuSources.list(context);
+        String pinned=DanmakuSources.activeUrl(context);
+        for(DanmakuSources.Source row:all){
+            String base=row.url==null?"":row.url.trim();
+            if(!base.isEmpty()&&base.equals(pinned))return Collections.singletonList(base);
+        }
+        for(DanmakuSources.Source row:all){
+            String base=row.url==null?"":row.url.trim();
+            if(!base.isEmpty())ordered.add(base);
+        }
+        return new ArrayList<>(ordered);
+    }
+
+    private static final class SearchOutcome{
+        final String base;
+        final DanmakuApi.SearchResult result;
+        SearchOutcome(String base,DanmakuApi.SearchResult result){this.base=base;this.result=result;}
+    }
+
+    private void requireSearch(int token,String anchor)throws java.io.InterruptedIOException{
+        if(Thread.currentThread().isInterrupted()||!valid(token,anchor))
+            throw new java.io.InterruptedIOException("弹幕查询已取消");
+    }
+
+    private SearchOutcome searchAcross(List<String> bases,String text,int episode,int seasonNumber,
+            String alias,boolean interactive,int token,String anchor)throws Exception{
+        SearchOutcome firstSuccess=null,firstCandidates=null;
+        Exception lastFailure=null;
+        for(String base:bases){
+            requireSearch(token,anchor);
+            try{
+                DanmakuApi.SearchResult result=searchOne(base,text,episode,seasonNumber,alias,token,anchor);
+                requireSearch(token,anchor);
+                SearchOutcome outcome=new SearchOutcome(base,result);
+                if(firstSuccess==null)firstSuccess=outcome;
+                if(!result.episodes.isEmpty()){
+                    if(firstCandidates==null)firstCandidates=outcome;
+                    if(interactive||(!result.hasMore
+                            &&automatic(result.episodes,text,episode,seasonNumber,alias)!=null))return outcome;
+                }
+            }catch(Exception failure){
+                requireSearch(token,anchor);
+                lastFailure=failure;
+            }
+        }
+        if(firstCandidates!=null)return firstCandidates;
+        if(firstSuccess!=null)return firstSuccess;
+        if(lastFailure!=null)throw lastFailure;
+        throw new java.io.IOException("请先配置弹幕源");
+    }
+
+    private DanmakuApi.SearchResult searchOne(String base,String text,int episode,int seasonNumber,
+            String alias,int token,String anchor)throws Exception{
+        // A source's episode numbers and IDs must never be mixed with another source.
+        requireSearch(token,anchor);
+        DanmakuApi.SearchResult result=client(base).searchDetailed(text,"");
+        requireSearch(token,anchor);
+        List<DanmakuApi.Episode> found=result.episodes;
+        boolean more=result.hasMore;
+        if(!more&&automatic(found,text,episode,seasonNumber,alias)!=null)return result;
+        for(String term:aliasTerms(text,alias)){
+            if(seriesKey(term).equals(seriesKey(text)))continue;
+            requireSearch(token,anchor);
+            try{
+                DanmakuApi.SearchResult extra=client(base).searchDetailed(term,"");
+                requireSearch(token,anchor);
+                if(extra.episodes.isEmpty())continue;
+                // A complete alias query can establish a match independently of a truncated title query.
+                if(!extra.hasMore&&automatic(extra.episodes,text,episode,seasonNumber,alias)!=null)return extra;
+                List<DanmakuApi.Episode> merged=new ArrayList<>(found);
+                java.util.Set<Long> seen=new java.util.HashSet<>();
+                for(DanmakuApi.Episode entry:merged)seen.add(entry.id);
+                for(DanmakuApi.Episode entry:extra.episodes)if(seen.add(entry.id))merged.add(entry);
+                if(automatic(merged,text,episode,seasonNumber,alias)!=null){
+                    found=merged;more=more||extra.hasMore;break;
+                }
+            }catch(Exception failure){requireSearch(token,anchor);}
+        }
+        return new DanmakuApi.SearchResult(found,more);
     }
     private void choose() {
         if(candidates.isEmpty()){show();return;}
         final List<DanmakuApi.Episode> snapshot=new ArrayList<>(candidates);
+        final int token=generation;final String base=source;
         String[] labels=new String[snapshot.size()];int selected=-1;
         for(int i=0;i<labels.length;i++) {labels[i]=label(snapshot.get(i));if(snapshot.get(i).id==selectedId)selected=i;}
         drawer.showChoice("选择弹幕剧集",PlayerDrawer.choices(labels,selected),which->{
-            if(which<0||which>=snapshot.size())return;
+            if(!valid(token,base)||which<0||which>=snapshot.size())return;
             DanmakuApi.Episode e=snapshot.get(which);load(e.id,label(e),true);
         });
     }
@@ -276,9 +344,9 @@ final class DanmakuController {
                     if(!valid(token,base))return;
                     view.setComments(comments);status=comments.isEmpty()?"此集暂时没有弹幕":"已加载 "+comments.size()+" 条弹幕";
                     if(comments.isEmpty()&&fallback)forget();
+                    if(!comments.isEmpty())remember(id,label);
                     if(interactive)show();
                 });
-                if(!comments.isEmpty())remember(id,label);
             } catch(Exception e) {
                 ui.post(()->{
                     if(valid(token,base)) {

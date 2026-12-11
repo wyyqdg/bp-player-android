@@ -16,6 +16,7 @@ import android.view.WindowManager;
  * MainActivity would make the verifier choke on minSdk 24 devices. Class loading
  * is lazy, so this file is never touched below API 30.
  */
+@android.annotation.TargetApi(30)
 final class EdgeToEdge30 {
 
     /** status | navigation | caption | displayCutout */

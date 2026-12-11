@@ -11,24 +11,16 @@ android {
         targetSdk 34
         versionCode 357
         versionName "2.71.13-uadevice"
+        buildConfigField 'boolean', 'TV_ONLY', 'true'
     }
 
-    /**
-     * Two products from one source tree:
-     *   phone - the upstream phone app, package unchanged, behaves exactly like upstream
-     *           (TvUi.isTv() is false on a touch phone, so every TV branch stays dormant)
-     *   tv    - the television build, package suffixed .tv, TvUi.isTv() forced true by the
-     *           package name so it lays itself out for a couch even on a phone-shaped box
-     */
+    /** This repository ships the Android TV product only. */
     flavorDimensions "channel"
     productFlavors {
-        phone {
-            dimension "channel"
-            applicationId "com.YellowGoose.BaiPiao"
-        }
         tv {
             dimension "channel"
             applicationId "com.YellowGoose.BaiPiao.tv"
+            versionNameSuffix "-tv-ui1"
         }
     }
 
@@ -45,10 +37,13 @@ android {
 
     buildTypes {
         release {
-            minifyEnabled false
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles(getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro')
             signingConfig signingConfigs.release
         }
         debug {
+            applicationIdSuffix '.focuscheck'
             signingConfig signingConfigs.release
         }
     }
@@ -70,7 +65,7 @@ android {
     }
 
     buildFeatures {
-        buildConfig false
+        buildConfig true
     }
 
     lint {
@@ -90,5 +85,6 @@ android {
 
 dependencies {
     implementation fileTree(dir: '../libs', include: ['*.jar'])
+    implementation 'com.google.zxing:core:3.5.3'
     coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.5'
 }

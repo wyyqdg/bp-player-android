@@ -51,7 +51,7 @@ final class GlassHw {
     /** Floor for the smaller node dimension, so tiny pills keep a usable SDF and bevel. */
     private static final float MIN_NODE_PX = 96f;
 
-    private final RenderNode node = new RenderNode("PocketGlassHw");
+    private final RenderNode node;
     private RuntimeShader shader;
     private float lastSigma = -1f;
     private boolean compiled;
@@ -73,7 +73,9 @@ final class GlassHw {
      * material. Discovering it later, mid-frame, is what produced flat black panels: the panel
      * had already committed to hardware and had no material to draw with.
      */
+    @android.annotation.TargetApi(33)
     GlassHw(String shaderSource) {
+        node = new RenderNode("PocketGlassHw");
         if (shaderSource == null || shaderSource.isEmpty()) {
             android.util.Log.w("PocketGlass", "hw material source missing");
             return;
@@ -116,6 +118,7 @@ final class GlassHw {
      * The recording is clipped to exactly that rect through Glass.ClipHost, so a view that
      * cannot appear in the glass is never walked.
      */
+    @android.annotation.TargetApi(33)
     void record(View scene, View panel) {
         int w = panel.getWidth(), h = panel.getHeight();
         if (w <= 0 || h <= 0 || scene == null) return;
@@ -236,6 +239,7 @@ final class GlassHw {
     }
 
     /** Phase 2: the caller has saved/clipped its canvas in panel pixels. */
+    @android.annotation.TargetApi(33)
     void draw(android.graphics.Canvas canvas) {
         if (!canvas.isHardwareAccelerated()) return;
         // record() placed the panel origin at bleed * scale in the padded node.
@@ -254,6 +258,7 @@ final class GlassHw {
      * @param blurSigma frosted radius in DEVICE px; <= 0.01 means clear glass. It is scaled to
      *                  node pixels here so the frost footprint matches what is drawn.
      */
+    @android.annotation.TargetApi(33)
     void apply(float w, float h, float radius, float blurSigma, Runnable uniforms) {
         float sigma = Math.max(0f, blurSigma) * scale;
         // Rebuild the effect only when something that shapes it actually changed; recreating
@@ -306,6 +311,7 @@ final class GlassHw {
         appliedOnce = true;
     }
 
+    @android.annotation.TargetApi(33)
     RuntimeShader shader() { return shader; }
 
     /** True once a working material (shader or blur) is attached to the node. */
@@ -318,6 +324,7 @@ final class GlassHw {
     int nodeW() { return nodeW; }
     int nodeH() { return nodeH; }
 
+    @android.annotation.TargetApi(33)
     void release() {
         shader = null;
         compiled = false;

@@ -67,7 +67,7 @@ public abstract class PlaybackBackend {
 
     public abstract void setVolume(float volume);
 
-    /** 0 = off, -1 = first matching. */
+    /** Negative index disables audio; nonnegative values are zero-based track ordinals. */
     public abstract void selectAudioTrack(int index);
 
     public abstract void selectSubtitle(int index);

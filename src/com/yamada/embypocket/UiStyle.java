@@ -8,6 +8,8 @@ import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -29,19 +31,10 @@ import java.util.WeakHashMap;
 public final class UiStyle {
     private UiStyle() {}
 
-    private static final String PREFS = "lumen", DAY = "day";
+    public static boolean isLumenDay(Context context) { return Theme.day(context); }
 
-    public static boolean isLumenDay(Context context) {
-        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(DAY, false);
-    }
-
-    /** Call on the UI thread: registered view trees are restyled immediately. */
-    public static void setLumenDay(Context context, boolean day) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(DAY, day).apply();
-        long before = Theme.revision();
-        Theme.select(day);
-        if (Theme.revision() != before) refreshAll();
-    }
+    /** Appearance mutations enter the shared dispatcher; views never recolor independently. */
+    public static void setLumenDay(Context context,boolean day){ThemeUiDispatcher.setLumenDay(context,day);}
     private static final WeakHashMap<View, Record> RECORDS = new WeakHashMap<>();
     private static final WeakHashMap<TextView, Integer> LIVE_TEXT_SIZES = new WeakHashMap<>();
     private static final WeakHashMap<View, String> ROLES = new WeakHashMap<>();
@@ -199,25 +192,31 @@ public final class UiStyle {
                 for(int i=0;i<group.getChildCount();i++)collect(group.getChildAt(i));
             }
         }
-        private void rebuild(View view) {
-            applyTree(view,scope);
-            groups.clear(); texts.clear(); materials.clear();
+        private void captureBaseline(View view){
+            groups.clear();texts.clear();materials.clear();
             collect(view);
             if(!"player".equals(scope))for(Map.Entry<View,Material> entry:MATERIAL_BUTTONS.entrySet()) {
                 View button=entry.getKey();
                 if(button!=null&&inside(button,view))materials.put(button,entry.getValue());
             }
-            revision=Theme.revision(); generation=changes;
+            revision=Theme.revision();generation=changes;
+        }
+        private void rebuild(View view){
+            applyTree(view,scope);
+            captureBaseline(view);
+        }
+        private boolean isDirty(View view){
+            if(view==null||revision!=Theme.revision()||generation!=changes)return true;
+            for(Map.Entry<ViewGroup,Children> entry:groups.entrySet()) {
+                ViewGroup group=entry.getKey();
+                if(group!=null&&!entry.getValue().matches(group))return true;
+            }
+            return false;
         }
         @Override public void onGlobalLayout() {
             Activity owner=activity.get(); View view=root.get();
             if(owner==null||view==null||owner.isFinishing())return;
-            boolean dirty=revision!=Theme.revision()||generation!=changes;
-            if(!dirty)for(Map.Entry<ViewGroup,Children> entry:groups.entrySet()) {
-                ViewGroup group=entry.getKey();
-                if(group!=null&&!entry.getValue().matches(group)) { dirty=true; break; }
-            }
-            if(dirty) { rebuild(view); return; }
+            if(isDirty(view)) { rebuild(view); return; }
             // Stable layout: no recursive style/material pass, no drawable allocation.
             // Only views whose externally changed text metrics/state affect styling are reapplied.
             for(TextView text:texts.keySet()) {
@@ -233,17 +232,22 @@ public final class UiStyle {
             }
         }
     }
-    static void observe(final Activity activity) {
-        if(OBSERVED.containsKey(activity)) return;
+    static void observe(final Activity activity){
+        if(activity==null||OBSERVED.containsKey(activity))return;
         final View root=activity.findViewById(android.R.id.content);
-        if(root==null) return;
+        if(root==null)return;
         final String scope=activity instanceof PlayerActivity?"player":activity instanceof LibraryActivity?"library"
                 :activity instanceof DetailActivity?"detail":"app";
         Observer observer=new Observer(activity,root,scope);
-        OBSERVED.put(activity,observer);
-        ROOTS.put(root,scope);
-        root.getViewTreeObserver().addOnGlobalLayoutListener(observer);
-        observer.rebuild(root);
+        OBSERVED.put(activity,observer);ROOTS.put(root,scope);
+        root.getViewTreeObserver().addOnGlobalLayoutListener(observer);observer.rebuild(root);
+    }
+    /** Resume reconciles this Activity only; unrelated trees stay untouched. */
+    static void refreshActivityIfNeeded(Activity activity){
+        if(activity==null)return;
+        observe(activity);
+        Observer observer=OBSERVED.get(activity);View root=observer==null?null:observer.root.get();
+        if(observer!=null&&root!=null&&observer.isDirty(root))observer.rebuild(root);
     }
     static void forget(Activity activity) {
         Observer observer=OBSERVED.remove(activity);
@@ -254,16 +258,56 @@ public final class UiStyle {
             ROOTS.remove(root);
         }
     }
-    static void refreshAll() {
-        for(Map.Entry<View,String> entry:new ArrayList<>(ROOTS.entrySet())) {
-            View root=entry.getKey(); if(root!=null) applyTree(root,entry.getValue());
+    private static boolean appearanceBatch;
+    private static final Map<View,String> APPEARANCE_TREES=new java.util.LinkedHashMap<>();
+
+    static java.util.List<Activity> observedActivities(){return new ArrayList<>(OBSERVED.keySet());}
+    static void refreshAll(){refreshForTheme(null);}
+
+    /** Build custom/protected UI first; then color each registered tree exactly once. */
+    static void refreshForTheme(Runnable customRefresh){
+        if(Looper.myLooper()!=Looper.getMainLooper()){
+            new Handler(Looper.getMainLooper()).post(()->refreshForTheme(customRefresh));return;
+        }
+        if(appearanceBatch){if(customRefresh!=null)customRefresh.run();return;}
+        appearanceBatch=true;APPEARANCE_TREES.clear();
+        try{
+            if(customRefresh!=null)customRefresh.run();
+        }finally{
+            appearanceBatch=false;
+            for(Map.Entry<Activity,Observer> entry:new ArrayList<>(OBSERVED.entrySet())){
+                Activity owner=entry.getKey();Observer observer=entry.getValue();
+                View root=observer==null?null:observer.root.get();
+                if(owner!=null&&!owner.isFinishing()&&root!=null)applyTreeNow(root,observer.scope);
+            }
+            // Cached pages may currently be detached from their Activity. Restyle those too,
+            // without walking a subtree already covered by its registered Activity root.
+            for(Map.Entry<View,String> entry:new ArrayList<>(APPEARANCE_TREES.entrySet())){
+                View root=entry.getKey();if(root!=null&&!coveredByObservedRoot(root))applyTreeNow(root,entry.getValue());
+            }
+            APPEARANCE_TREES.clear();
+            for(Map.Entry<Activity,Observer> entry:new ArrayList<>(OBSERVED.entrySet())){
+                Observer observer=entry.getValue();View root=observer==null?null:observer.root.get();
+                if(root!=null)observer.captureBaseline(root);
+            }
         }
     }
-    static void applyTree(View root,String scope) {
-        if(root==null) return;
-        scope=scope==null?"app":scope;
-        apply(root,scope);
-        refreshButtonMaterials(root,scope);
+    private static boolean coveredByObservedRoot(View view){
+        for(View node=view;node!=null;){
+            if(ROOTS.containsKey(node))return true;
+            if(PROTECTED.containsKey(node))return false;
+            android.view.ViewParent parent=node.getParent();node=parent instanceof View?(View)parent:null;
+        }
+        return false;
+    }
+    static void applyTree(View root,String scope){
+        if(root==null)return;
+        String resolved=scope==null?"app":scope;
+        if(appearanceBatch){APPEARANCE_TREES.put(root,resolved);return;}
+        applyTreeNow(root,resolved);
+    }
+    private static void applyTreeNow(View root,String scope){
+        apply(root,scope);refreshButtonMaterials(root,scope);
     }
     private static void apply(View view,String scope) {
         if(PROTECTED.containsKey(view)) return;

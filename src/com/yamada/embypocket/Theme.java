@@ -17,6 +17,7 @@ final class Theme {
     static final String PRESET_CINEMA = "cinema";
 
     private static final String PREFS = "lumen";
+    private static final String KEY_DAY = "day";
     private static final String KEY_PRESET = "preset";
 
     final String name;
@@ -141,6 +142,19 @@ final class Theme {
         glassTint = (day ? 0xE6 << 24 : 0xE6 << 24) | (seedContainer & 0x00FFFFFF);
     }
 
+    /** The reference TV navigation stays dark, with inks derived from the active palette. */
+    int navigationSurface() {
+        return mixColor(bgElev, 0xFF171C2D, day ? .90f : .45f);
+    }
+
+    int navigationText(boolean emphasized) {
+        return mixColor(accent, 0xFFFFFFFF, emphasized ? .96f : .78f);
+    }
+
+    int navigationLine() {
+        return mixColor(accent, 0xFF626A81, day ? .62f : .78f);
+    }
+
     private static int mixColor(int a, int b, float t) {
         float k = Math.max(0f, Math.min(1f, t));
         int r = Math.round(Color.red(a) * (1f - k) + Color.red(b) * k);
@@ -161,14 +175,20 @@ final class Theme {
         return "液态玻璃";
     }
 
-    static String preset(Context ctx) {
-        return validPreset(ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_PRESET, PRESET_LIQUID));
+    static boolean day(Context context) {
+        return context.getSharedPreferences(PREFS,Context.MODE_PRIVATE).getBoolean(KEY_DAY,false);
     }
 
-    static void setPreset(Context ctx, String preset) {
-        String clean = validPreset(preset);
-        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_PRESET, clean).apply();
-        select(current != null && current.day, clean, ctx);
+    static String preset(Context context) {
+        return validPreset(context.getSharedPreferences(PREFS,Context.MODE_PRIVATE).getString(KEY_PRESET,PRESET_LIQUID));
+    }
+
+    /** Persist both appearance dimensions together, then publish one immutable color snapshot. */
+    static Theme commitAppearance(Context context,boolean day,String preset) {
+        String clean=validPreset(preset);
+        context.getSharedPreferences(PREFS,Context.MODE_PRIVATE).edit()
+                .putBoolean(KEY_DAY,day).putString(KEY_PRESET,clean).apply();
+        return select(day,clean,context);
     }
 
     private static Theme current;
@@ -179,7 +199,7 @@ final class Theme {
     static Theme get() { return current == null ? select(false) : current; }
     static Theme load(Context context) {
         if (context != null) appCtx = context.getApplicationContext();
-        return select(UiStyle.isLumenDay(context), preset(context), context);
+        return select(day(context), preset(context), context);
     }
 
     static Theme select(boolean day) {

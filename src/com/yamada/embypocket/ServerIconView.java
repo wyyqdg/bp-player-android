@@ -174,6 +174,7 @@ public class ServerIconView extends ImageView {
         super.onSizeChanged(w,h,oldw,oldh); updatePlayback();
     }
     /** Isolated so pre-28 class verification never resolves ImageDecoder. */
+    @android.annotation.TargetApi(28)
     private static final class Api28 {
         static Drawable decode(File file) throws java.io.IOException {
             Drawable result=android.graphics.ImageDecoder.decodeDrawable(

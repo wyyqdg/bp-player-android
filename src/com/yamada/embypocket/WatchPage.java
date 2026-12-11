@@ -14,12 +14,18 @@ final class WatchPage extends FrameLayout implements TraktSync.Listener {
         void play(String serverId,String itemId,String name,long positionTicks);
         void openItem(String serverId,String itemId,String name);
         void openServers();void searchTitle(String term);
+        default void pageFocusTargetsChanged() {}
     }
     private final Host host;
     private final EntryPills entries;
     private final LinearLayout body;
     private final ScrollView contentScroll;
     private final WatchResume resume;
+    private final TvWatchResume tvResume;
+    private LinearLayout tvCloud;
+    private int tvWidth;
+    private final Runnable tvReflow=this::reflowTv;
+    private void reflowTv() { if(!released&&TvUi.isTv(getContext()))applyStyle(); }
     private final TrackingStore follows;
     private final TraktSync trakt;
     private List<TraktModels.Item> calendarItems=Collections.emptyList();
@@ -45,15 +51,43 @@ final class WatchPage extends FrameLayout implements TraktSync.Listener {
         contentScroll.addView(body,new FrameLayout.LayoutParams(-1,-2));
         addView(column,new FrameLayout.LayoutParams(-1,-1));
         resume=new WatchResume(host,(server,item)->ContinueRow.make(host.ctx(),server,item,()->host.openItem(server.id,item.optString("Id"),ResumeData.title(item)),v->{localActions(server.id,item,false);return true;}));
+        tvResume=TvUi.isTv(host.ctx())?new TvWatchResume(host,(server,item,width)->ContinueRow.make(host.ctx(),server,item,width,()->host.openItem(server.id,item.optString("Id"),ResumeData.title(item)),v->{localActions(server.id,item,false);return true;}),this::linkTvRows):null;
+    }
+    @Override protected void onSizeChanged(int w,int h,int ow,int oh) {
+        super.onSizeChanged(w,h,ow,oh);
+        if (tvResume!=null && w!=ow) { tvWidth=w;removeCallbacks(tvReflow);post(tvReflow); }
+    }
+    private int contentWidth() { return TvHomeLayout.contentWidth(host.ctx(),tvWidth); }
+    private void stopResume() { if(tvResume!=null)tvResume.stop();else resume.stop(); }
+    private void linkTvRows() {
+        if(tvResume==null)return;
+        TvUi.decorate(body);
+        if(selected==2) {
+            for(View entry:TvHomeFocus.targets(entries.row)) { entry.setOnKeyListener(null);entry.setNextFocusUpId(View.NO_ID);entry.setNextFocusDownId(View.NO_ID); }
+            return;
+        }
+        List<List<View>> rows=new ArrayList<>();rows.add(TvHomeFocus.targets(entries.row));
+        collectTvRows(body,rows);TvHomeFocus.linkRows(rows);
+        host.pageFocusTargetsChanged();
+    }
+    private void collectTvRows(View view,List<List<View>> rows) {
+        if(view==null||view.getVisibility()!=VISIBLE)return;
+        if(view instanceof HorizontalScrollView) {
+            view.setFocusable(false);List<View> targets=TvHomeFocus.targets(view);if(!targets.isEmpty())rows.add(targets);return;
+        }
+        if(view.isFocusable()&&view.isClickable()) { List<View> row=new ArrayList<>();row.add(view);rows.add(row);return; }
+        if(view instanceof ViewGroup) { ViewGroup group=(ViewGroup)view;for(int i=0;i<group.getChildCount();i++)collectTvRows(group.getChildAt(i),rows); }
     }
     private int bottomClearance;
     void setBottomClearance(int px){bottomClearance=px;int b=px+Ui.dp(host.ctx(),12);if(body.getPaddingBottom()!=b)body.setPadding(body.getPaddingLeft(),body.getPaddingTop(),body.getPaddingRight(),b);}
     private void updateViewportClip() {
         contentScroll.setClipBounds((selected==2||selected==0) ? new android.graphics.Rect(0,0,contentScroll.getWidth(),contentScroll.getHeight()) : null);
     }
+    void openContinueWatching(){select(0);}
+
     private void select(int index) {
         if(index<0||index>3||released)return;
-        scrolls[selected]=contentScroll.getScrollY(); if(selected==0)resume.stop();
+        scrolls[selected]=contentScroll.getScrollY(); if(selected==0)stopResume();
         selected=index; updateViewportClip(); generation++; calendarLoading=false; entries.setSelected(index);
         if(index==2)calendarFlipDir=0;
         render();
@@ -62,8 +96,14 @@ final class WatchPage extends FrameLayout implements TraktSync.Listener {
     }
     void applyStyle() {
         if(released)return; setBackgroundColor(Ui.pageSurface()); entries.applyStyle(host.ctx());
-        int pad=Ui.pagePad(host.ctx()); body.setPadding(pad,Ui.dp(host.ctx(),10),pad,bottomClearance+Ui.dp(host.ctx(),12));
-        // Rebuild text ink without resetting the chosen section/date. Resume rows are refreshed on entry.
+        int pad=tvResume==null?Ui.pagePad(host.ctx()):TvHomeLayout.padding(host.ctx(),tvWidth);
+        body.setPadding(pad,Ui.dp(host.ctx(),10),pad,bottomClearance+Ui.dp(host.ctx(),12));
+        if(tvResume!=null) {
+            entries.row.setPadding(pad,Ui.dp(host.ctx(),8),pad,Ui.dp(host.ctx(),8));
+            boolean resized=tvResume.setAvailableWidth(Math.max(1,contentWidth()-Ui.dp(host.ctx(),8)));
+            if(selected==0){if(!resized)tvResume.restyle();shownPlayback=null;syncPlayback();}
+        }
+        // Rebuild text ink without resetting the chosen section/date.
         if(selected!=0)render(); else WatchViews.style(body);
     }
     void reload() {
@@ -78,42 +118,102 @@ final class WatchPage extends FrameLayout implements TraktSync.Listener {
         super.onAttachedToWindow(); if(released)return; attached=true; trakt.addListener(this); applyStyle(); render(); if(selected==2)loadCalendar(); refreshTrakt();
     }
     @Override protected void onDetachedFromWindow() {
-        attached=false; generation++; calendarLoading=false; resume.stop(); trakt.removeListener(this); closeDialog(); super.onDetachedFromWindow();
+        attached=false; generation++; calendarLoading=false; stopResume();removeCallbacks(tvReflow); trakt.removeListener(this); closeDialog(); super.onDetachedFromWindow();
     }
-    void release() { if(released)return; released=true; attached=false; generation++; trakt.removeListener(this); resume.stop(); closeDialog(); body.removeAllViews(); }
+    void release() { if(released)return; released=true; attached=false; generation++; trakt.removeListener(this); stopResume();removeCallbacks(tvReflow); closeDialog(); body.removeAllViews(); }
     private void closeDialog() { if(dialog!=null) { dialog.dismiss(); dialog=null; } }
     private void note(String text) { WatchViews.add(body,WatchViews.text(host.ctx(),text,12,Ui.TEXT_MUTE)); }
     private List<TraktModels.Item> shownPlayback;
-    private void syncPlayback(){List<TraktModels.Item> cloud=trakt.cachedPlayback();if(cloud==shownPlayback)return;shownPlayback=cloud;if(cloud.isEmpty()){while(body.getChildCount()>1)body.removeViewAt(body.getChildCount()-1);return;}if(body.getChildCount()==1)WatchViews.add(body,WatchViews.section(host.ctx(),"Trakt 观看进度","云端"));int at=2;for(TraktModels.Item i:cloud){String sig=i.toJson().toString();View old=body.getChildAt(at);if(old==null||!sig.equals(old.getTag())){View card=traktCard(i);card.setTag(sig);if(old!=null){ViewGroup.LayoutParams lp=old.getLayoutParams();body.removeViewAt(at);body.addView(card,at,lp);}else WatchViews.add(body,card);}at++;}while(body.getChildCount()>at)body.removeViewAt(body.getChildCount()-1);}
+    private void syncPlayback() {
+        List<TraktModels.Item> cloud=trakt.cachedPlayback();
+        if(cloud==shownPlayback)return;
+        shownPlayback=cloud;
+        if(tvResume!=null) {
+            if(tvResume.getParent()!=body)return;
+            TvHomeFocus.State saved=TvHomeFocus.capture(body,contentScroll);
+            if(tvCloud!=null)body.removeView(tvCloud);
+            tvCloud=null;
+            if(!cloud.isEmpty()) {
+                tvCloud=WatchViews.column(host.ctx());WatchViews.add(body,tvCloud);
+                tvCloud.addView(WatchViews.section(host.ctx(),"Trakt 观看进度","云端"));
+                LinearLayout strip=tvRail(tvCloud,"watch:cloud-resume");
+                for(TraktModels.Item item:cloud)addTvCard(strip,traktCard(item));
+            }
+            linkTvRows();TvHomeFocus.restore(body,contentScroll,saved);return;
+        }
+        if(cloud.isEmpty()){while(body.getChildCount()>1)body.removeViewAt(body.getChildCount()-1);return;}
+        if(body.getChildCount()==1)WatchViews.add(body,WatchViews.section(host.ctx(),"Trakt 观看进度","云端"));
+        int at=2;
+        for(TraktModels.Item item:cloud) {
+            String sig=item.toJson().toString();View old=body.getChildAt(at);
+            if(old==null||!sig.equals(old.getTag())) {
+                View card=traktCard(item);card.setTag(sig);
+                if(old!=null){ViewGroup.LayoutParams lp=old.getLayoutParams();body.removeViewAt(at);body.addView(card,at,lp);}
+                else WatchViews.add(body,card);
+            }
+            at++;
+        }
+        while(body.getChildCount()>at)body.removeViewAt(body.getChildCount()-1);
+    }
+    private LinearLayout tvRail(LinearLayout parent,String key) {
+        HorizontalScrollView rail=new HorizontalScrollView(host.ctx());rail.setHorizontalScrollBarEnabled(false);
+        rail.setClipToPadding(false);rail.setFocusable(false);TvHomeFocus.bind(rail,key);
+        LinearLayout strip=new LinearLayout(host.ctx());strip.setOrientation(LinearLayout.HORIZONTAL);strip.setClipChildren(false);
+        strip.setPadding(0,Ui.dp(host.ctx(),8),0,Ui.dp(host.ctx(),12));
+        rail.addView(strip,new FrameLayout.LayoutParams(-2,-2));WatchViews.add(parent,rail);return strip;
+    }
+    private void addTvCard(LinearLayout strip,View card) {
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(TvHomeLayout.resumeWidth(host.ctx(),Math.max(1,contentWidth()-Ui.dp(host.ctx(),8))),-2);
+        if(strip.getChildCount()>0)lp.leftMargin=Ui.dp(host.ctx(),16);strip.addView(card,lp);
+    }
 
     private void render() {
         if(released)return;
+        TvHomeFocus.State saved=TvHomeFocus.capture(body,contentScroll);
         if(selected==0) {
-            if(resume.getParent()!=body) { body.removeAllViews(); body.addView(resume); }
-            shownPlayback=null;if(attached)resume.reload();syncPlayback();
+            View presenter=tvResume==null?resume:tvResume;
+            if(presenter.getParent()!=body) { body.removeAllViews();tvCloud=null;body.addView(presenter); }
+            shownPlayback=null;
+            if(attached){if(tvResume==null)resume.reload();else tvResume.reload();}
+            syncPlayback();linkTvRows();TvHomeFocus.restore(body,contentScroll,saved);
             return;
         }
-        body.removeAllViews();
+        body.removeAllViews();tvCloud=null;
         if(selected==1)renderFavorites(); else if(selected==2)renderCalendar(); else renderFollows();
+        linkTvRows();TvHomeFocus.restore(body,contentScroll,saved);
     }
     private void renderFavorites() {
         WatchViews.add(body,WatchViews.section(host.ctx(),"我的收藏","媒体库")); int count=0;
         JSONObject favorites=host.store().favorites(); Iterator<String> keys=favorites.keys();
         while(keys.hasNext()) { String sid=keys.next(); JSONArray items=favorites.optJSONArray(sid); if(items==null)continue;
             Server server=host.store().server(sid); note(server==null?"已移除的服务器":ServerLabels.displayName(server));
-            for(int i=items.length()-1;i>=0;i--) { JSONObject item=items.optJSONObject(i); if(item==null||item.optString("Id").isEmpty())continue; WatchViews.add(body,localCard(sid,item,true)); count++; }
+            LinearLayout strip=tvResume==null?null:tvRail(body,"watch:favorites:"+sid);
+            for(int i=items.length()-1;i>=0;i--) {
+                JSONObject item=items.optJSONObject(i); if(item==null||item.optString("Id").isEmpty())continue;
+                View card=localCard(sid,item,true);if(strip==null)WatchViews.add(body,card);else addTvCard(strip,card);count++;
+            }
         }
         List<TraktModels.Item> remote=trakt.cachedFavorites(); if(!remote.isEmpty())WatchViews.add(body,WatchViews.section(host.ctx(),"Trakt 收藏",remote.size()+" 项"));
-        for(TraktModels.Item item:remote) { WatchViews.add(body,traktCard(item)); count++; }
+        LinearLayout strip=tvResume!=null&&!remote.isEmpty()?tvRail(body,"watch:cloud-favorites"):null;
+        for(TraktModels.Item item:remote) { View card=traktCard(item);if(strip==null)WatchViews.add(body,card);else addTvCard(strip,card);count++; }
         if(count==0)WatchViews.empty(body,"还没有收藏","在影片详情页点收藏，即可在这里找到它。");
         traktStatus();
     }
     private void renderFollows() {
         WatchViews.add(body,WatchViews.section(host.ctx(),"正在追更","本机")); int count=0;
         Set<String> identities=new HashSet<>();
-        for(JSONObject item:follows.items()) { identities.add(item.optString("_tracking_key")); WatchViews.add(body,localCard(item.optString("_server_id"),item,false)); count++; }
+        List<JSONObject> local=follows.items();
+        LinearLayout strip=tvResume!=null&&!local.isEmpty()?tvRail(body,"watch:follows"):null;
+        for(JSONObject item:local) {
+            identities.add(item.optString("_tracking_key"));View card=localCard(item.optString("_server_id"),item,false);
+            if(strip==null)WatchViews.add(body,card);else addTvCard(strip,card);count++;
+        }
         List<TraktModels.Item> watchlist=trakt.cachedWatchlist(); if(!watchlist.isEmpty())WatchViews.add(body,WatchViews.section(host.ctx(),"Trakt 待看","云端"));
-        for(TraktModels.Item item:watchlist) { if(identities.contains(TrackingStore.key("",fromTrakt(item))))continue; WatchViews.add(body,traktCard(item)); count++; }
+        strip=tvResume!=null&&!watchlist.isEmpty()?tvRail(body,"watch:cloud-follows"):null;
+        for(TraktModels.Item item:watchlist) {
+            if(identities.contains(TrackingStore.key("",fromTrakt(item))))continue;
+            View card=traktCard(item);if(strip==null)WatchViews.add(body,card);else addTvCard(strip,card);count++;
+        }
         if(count==0)WatchViews.empty(body,"还没有追更的剧集","长按观看或收藏里的卡片，选择加入追更。");
         traktStatus();
     }
@@ -128,6 +228,12 @@ final class WatchPage extends FrameLayout implements TraktSync.Listener {
         if(follows.contains(sid,item))origin+=" · 已追更";
         if(selected!=2&&subtitle.matches("S[0-9]+E[0-9]+ · 第 *[0-9]+ *集"))subtitle="第"+item.optInt("ParentIndexNumber")+"季 · 第"+item.optInt("IndexNumber")+"集";
         if(resumeItem)origin+=" · "+Math.round(ResumeData.fraction(item)*100)+"%";
+        if(tvResume!=null) {
+            View card=ContinueRow.make(host.ctx(),server,item,TvHomeLayout.resumeWidth(host.ctx(),Math.max(1,contentWidth()-Ui.dp(host.ctx(),8))),()->{
+                if(server==null)toast("原服务器已移除，无法打开此条目");else host.openItem(sid,item.optString("Id"),ResumeData.title(item));
+            },v->{localActions(sid,item,favorite);return true;});
+            TvHomeFocus.bind(card,"watch:local:"+sid+":"+item.optString("Id"));return card;
+        }
         return WatchViews.card(host.ctx(),server,item,ResumeData.title(item),subtitle,origin,ResumeData.fraction(item),()-> {
             if(server==null)toast("原服务器已移除，无法打开此条目"); else host.openItem(sid,item.optString("Id"),ResumeData.title(item));
         },v->{ localActions(sid,item,favorite); return true; });
@@ -167,7 +273,9 @@ final class WatchPage extends FrameLayout implements TraktSync.Listener {
         if(selected!=2&&!item.firstAired.isEmpty())meta+=" · "+TraktModels.localDate(item.firstAired,TimeZone.getDefault());
         JSONObject follow=fromTrakt(item); boolean on=follows.contains("",follow);
         String source=(selected==2?"Trakt · 元数据":"Trakt")+(on?" · 已追更":""); if(item.progress>0)source+=" · "+Math.round(item.progress)+"%";
-        return WatchViews.card(host.ctx(),item.posterUrl,null,null,title,meta,source,(float)item.progress/100f,()->{if(selected==2||selected==0)host.searchTitle(item.showTitle.trim().isEmpty()?item.title:item.showTitle);else metadata(item);},v->{ if(selected==2)calendarMenu(item,follow,false);else if(selected==0)progressMenu(item,follow);else localActions("",follow,false); return true; });
+        View card=WatchViews.card(host.ctx(),item.posterUrl,null,null,title,meta,source,(float)item.progress/100f,()->{if(selected==2||selected==0)host.searchTitle(item.showTitle.trim().isEmpty()?item.title:item.showTitle);else metadata(item);},v->{ if(selected==2)calendarMenu(item,follow,false);else if(selected==0)progressMenu(item,follow);else localActions("",follow,false); return true; });
+        TvHomeFocus.bind(card,"watch:trakt:"+item.key+":"+item.firstAired);
+        return card;
     }
     private String hideKey(TraktModels.Item i){return Util.md5(trakt.username()+"|"+i.key+"|"+i.firstAired);}
     private boolean calendarHidden(TraktModels.Item i){return host.ctx().getSharedPreferences("calendar_removed",0).getBoolean(hideKey(i),false);}
@@ -197,7 +305,10 @@ final class WatchPage extends FrameLayout implements TraktSync.Listener {
         });
     }
     private String visibleCalendarStamp(){StringBuilder s=new StringBuilder().append(calendarLoading).append(calendarError);for(TraktModels.Item i:calendarItems){s.append('|').append(i.firstAired);if(day.equals(i.localDate))s.append(i.showTitle).append(i.title).append(i.posterUrl).append(i.overview);}return s.toString();}
-    private void renderCalendarBody() { body.removeAllViews(); renderCalendar(); }
+    private void renderCalendarBody() {
+        TvHomeFocus.State saved=TvHomeFocus.capture(body,contentScroll);
+        body.removeAllViews();renderCalendar();linkTvRows();TvHomeFocus.restore(body,contentScroll,saved);
+    }
     private void moveMonth(int delta) {
         calendarFlipDir = delta >= 0 ? 1 : -1;
         Calendar next=WatchDates.month(year,month); next.add(Calendar.MONTH,delta);
@@ -206,6 +317,7 @@ final class WatchPage extends FrameLayout implements TraktSync.Listener {
     }
     private TextView action(String label,Runnable run) {
         TextView v=WatchViews.text(host.ctx(),label,14,Ui.TEXT); v.setGravity(Gravity.CENTER);
+        TvHomeFocus.bind(v,"watch:action:"+label);
         v.setMinHeight(Ui.dp(host.ctx(),48)); v.setFocusable(true); v.setClickable(true); v.setOnClickListener(w->run.run()); return v;
     }
     private void renderCalendar() {
@@ -271,6 +383,7 @@ final class WatchPage extends FrameLayout implements TraktSync.Listener {
                 }
                 if(!inMonth&&!chosen)t.setAlpha(.62f);
                 t.setContentDescription(date+(date.equals(today)?"，今天":"")+(chosen?"，已选择":"")+"，"+count+"集播出");
+                TvHomeFocus.bind(t,"watch:date:"+date);
                 t.setClickable(true); t.setFocusable(true); t.setOnClickListener(v->{ day=date; if(!inMonth) {year=cell.get(Calendar.YEAR); month=cell.get(Calendar.MONTH)+1; loadCalendar();} else renderCalendarBody(); });
                 LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(0,Ui.dp(c,48),1);
                 int gap=Ui.dp(c,1); cp.setMargins(gap,gap,gap,gap); row.addView(t,cp);

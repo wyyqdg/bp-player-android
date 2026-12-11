@@ -48,23 +48,30 @@ final class ServerLinesPage extends FrameLayout {
     private volatile Thread worker;
     private final List<Glass.Panel> panels = new ArrayList<>();
     private View backdrop;
+    private LinearLayout column;
+    private TextView testAll;
+    private View returnFocus;
 
     ServerLinesPage(Context ctx, Store store, Server target, Done done) {
         super(ctx); this.ctx=ctx; this.store=store; this.target=target;
         this.serverId=target.id; this.done=done; build();
     }
 
+    void refreshFromPairing(){if(!released)renderLines();}
+
     void build() {
         // Keep the user's home wallpaper; a translucent veil is not a replacement image.
         setBackgroundColor(Ui.veil());
         LinearLayout column = new LinearLayout(ctx); column.setOrientation(LinearLayout.VERTICAL);
-        int pad=Math.max(Ui.dp(ctx,16),Ui.pagePad(ctx));
+        this.column=column;
+        int width=getWidth()>0?getWidth():getResources().getDisplayMetrics().widthPixels;
+        int pad=TvUi.isTv(ctx)?TvLayout.pagePadding(ctx,width):Math.max(Ui.dp(ctx,16),Ui.pagePad(ctx));
         column.setPadding(pad,Ui.dp(ctx,14),pad,Ui.dp(ctx,14));
         addView(column,new FrameLayout.LayoutParams(-1,-1));
         LinearLayout head=new LinearLayout(ctx); head.setGravity(Gravity.CENTER_VERTICAL);
         TextView title=label("服务器线路",22,Ui.TEXT);title.setTypeface(null,Typeface.BOLD);
         head.addView(title,new LinearLayout.LayoutParams(0,-2,1));
-        TextView test=action("全部测延迟",false); test.setOnClickListener(v->measure(null));
+        TextView test=action("全部测延迟",false); testAll=test; test.setOnClickListener(v->measure(null));
         head.addView(test); column.addView(head);
         status=label("",12,Ui.TEXT_MUTE); status.setPadding(0,Ui.dp(ctx,8),0,Ui.dp(ctx,12));
         column.addView(status);
@@ -80,19 +87,41 @@ final class ServerLinesPage extends FrameLayout {
         listBody=vertical();body.addView(listBody,new LinearLayout.LayoutParams(-1,-2));
         TextView note=label("连接延迟检测不等于下载速度。备用入口须属于同一服务器；检测不会发送账号令牌。",11,Ui.TEXT_MUTE);
         note.setPadding(0,Ui.dp(ctx,14),0,Ui.dp(ctx,14));body.addView(note);
+        if(TvUi.isTv(ctx)){
+            TextView pair=action("▦ 手机扫码新增线路",false);pair.setOnClickListener(v->LanConfigPairingActivity.open(ctx,LanConfigPairingServer.MODE_LINE,serverId));
+            LinearLayout.LayoutParams pairLp=new LinearLayout.LayoutParams(-1,-2);pairLp.bottomMargin=Ui.dp(ctx,8);column.addView(pair,pairLp);
+        }
         TextView add=action("＋ 添加线路",true);add.setOnClickListener(v->editSheet(null));column.addView(add,new LinearLayout.LayoutParams(-1,-2));
         renderLines();
+        // Couch typography and row heights are explicit; freeze this short-lived page from
+        // the global phone style pass that would reset every label to bodySize.
+        if(TvUi.isTv(ctx))UiStyle.protect(this);
+    }
+    @Override protected void onSizeChanged(int w,int h,int ow,int oh){
+        super.onSizeChanged(w,h,ow,oh);
+        if(TvUi.isTv(ctx)&&column!=null&&w>0){
+            int pad=TvLayout.pagePadding(ctx,w);
+            if(column.getPaddingLeft()!=pad)column.setPadding(pad,column.getPaddingTop(),pad,column.getPaddingBottom());
+        }
     }
 
     private LinearLayout vertical(){LinearLayout v=new LinearLayout(ctx);v.setOrientation(LinearLayout.VERTICAL);return v;}
-    private TextView label(String text,float size,int color){TextView v=new TextView(ctx);v.setText(text);v.setTextSize(size);v.setTextColor(color);return v;}
+    private float tvSize(float size){
+        if(!TvUi.isTv(ctx))return size;
+        if(size>=22)return 28;
+        if(size>=16)return 20;
+        if(size>=13)return 17;
+        if(size>=12)return 15;
+        return 14;
+    }
+    private TextView label(String text,float size,int color){TextView v=new TextView(ctx);v.setText(text);v.setTextSize(tvSize(size));v.setTextColor(color);return v;}
     private TextView action(String text,boolean primary){
         TextView v=label(text,13,primary?Ui.ACCENT:Ui.TEXT_DIM);v.setGravity(Gravity.CENTER);
-        v.setMinHeight(Ui.dp(ctx,44));v.setPadding(Ui.dp(ctx,12),Ui.dp(ctx,8),Ui.dp(ctx,12),Ui.dp(ctx,8));
+        v.setMinHeight(TvConfigUi.rowHeight(ctx,44,56));v.setPadding(Ui.dp(ctx,12),Ui.dp(ctx,8),Ui.dp(ctx,12),Ui.dp(ctx,8));
         GlassButton.apply(v,12);UiStyle.protect(v);return v;
     }
     private Switch toggle(LinearLayout box,String title,String hint){
-        Switch v=new Switch(ctx);v.setText(title);v.setTextColor(Ui.TEXT);v.setTextSize(14);v.setMinHeight(Ui.dp(ctx,48));
+        Switch v=new Switch(ctx);v.setText(title);v.setTextColor(Ui.TEXT);v.setTextSize(tvSize(14));v.setMinHeight(TvConfigUi.rowHeight(ctx,48,60));
         android.content.res.ColorStateList tint=new android.content.res.ColorStateList(new int[][]{new int[]{android.R.attr.state_checked},new int[]{}},new int[]{Ui.ACCENT,Ui.TEXT_DIM});
         v.setThumbTintList(tint);box.addView(v,new LinearLayout.LayoutParams(-1,-2));
         TextView subtitle=label(hint,11,Ui.TEXT_MUTE);box.addView(subtitle);return v;
@@ -107,19 +136,36 @@ final class ServerLinesPage extends FrameLayout {
     private String root(Server s,Server.Line line){Server copy=Server.fromJson(s.toJson());copy.activeLineId=id(line);return copy.root();}
     private String signature(Server s,Server.Line line){return id(line)+"\n"+root(s,line);}
     private void renderLines(){
+        String restoreTag=TvUi.isTv(ctx)?TvConfigUi.focusedTag(findFocus(),"line.card."):null;
         Server now=live();if(now!=null)target=now;
         for(Glass.Panel p:panels)p.setBackdrop(null);panels.clear();listBody.removeAllViews();
+        if(testAll!=null){boolean busy=worker!=null&&worker.isAlive();testAll.setEnabled(!busy);testAll.setAlpha(busy?0.5f:1f);}
         binding=true;failover.setChecked(now!=null&&now.autoFailover);binding=false;
         failover.setEnabled(now!=null);
         if(now==null){status.setText("服务器已删除，无法继续操作");cancelTests();return;}
         status.setText(target.label()+" · "+routes(target).size()+" 条线路");
         List<Server.Line> all=routes(target);for(int i=0;i<all.size();i++)listBody.addView(row(all.get(i),i,all.size()));
+        if(TvUi.isTv(ctx)){
+            TvUi.decorate(column);
+            TvConfigUi.linkTree(column);
+            if(restoreTag!=null){
+                final String tag=restoreTag;
+                post(()->{
+                    if(released||!isAttachedToWindow())return;
+                    View restored=TvConfigUi.findByTag(ServerLinesPage.this,tag);
+                    if(restored!=null&&!restored.isFocused())restored.requestFocus();
+                });
+            }
+        }
     }
     private View row(Server.Line line,int index,int count){
         String key=id(line);boolean active=key.equals(target.activeLineId==null?"":target.activeLineId);
+        boolean television=TvUi.isTv(ctx);
         Glass.Panel panel=new Glass.Panel(ctx);panel.setSurfaceRadius(18);panel.setClearDensity(.27f);panel.applyTheme(Theme.get());panel.setBackdrop(backdrop);panels.add(panel);
         panel.setBackground(Ui.round(Color.TRANSPARENT,Ui.dp(ctx,18)));panel.setClipToOutline(true);UiStyle.protect(panel);
-        LinearLayout card=vertical();card.setPadding(Ui.dp(ctx,14),Ui.dp(ctx,12),Ui.dp(ctx,14),Ui.dp(ctx,10));panel.addView(card,new FrameLayout.LayoutParams(-1,-2));
+        LinearLayout card=vertical();card.setPadding(Ui.dp(ctx,television?20:14),Ui.dp(ctx,television?16:12),Ui.dp(ctx,television?20:14),Ui.dp(ctx,television?14:10));panel.addView(card,new FrameLayout.LayoutParams(-1,-2));
+        panel.setTag("line.card."+key);
+        if(television)TvConfigUi.focusable(panel);
         LinearLayout heading=new LinearLayout(ctx);heading.setGravity(Gravity.CENTER_VERTICAL);
         TextView name=label((active?"●  ":"")+(line.name==null||line.name.trim().isEmpty()?"备用线路":line.name),16,active?Ui.ACCENT:Ui.TEXT);
         name.setTypeface(null,Typeface.BOLD);heading.addView(name,new LinearLayout.LayoutParams(0,-2,1));
@@ -128,13 +174,16 @@ final class ServerLinesPage extends FrameLayout {
         heading.addView(label(latency,12,ms!=null&&ms<0?Ui.errorText(ctx):Ui.TEXT_MUTE));card.addView(heading);
         TextView address=label(root(target,line),12,Ui.TEXT_DIM);address.setMaxLines(2);address.setEllipsize(TextUtils.TruncateAt.MIDDLE);address.setPadding(0,Ui.dp(ctx,6),0,Ui.dp(ctx,5));card.addView(address);
         TextView meta=label(index==0?"主线路 · 不可删除":(line.reverseProxy?"反向代理":"备用入口")+(active?" · 当前使用":""),11,Ui.TEXT_MUTE);card.addView(meta);
-        LinearLayout tools=new LinearLayout(ctx);tools.setPadding(0,Ui.dp(ctx,8),0,0);card.addView(tools);
-        tool(tools,"测延迟",()->measure(key));tool(tools,"编辑",()->editSheet(key));
+        LinearLayout tools=new LinearLayout(ctx);tools.setPadding(0,Ui.dp(ctx,television?12:8),0,0);card.addView(tools);
+        TextView latencyBtn=tool(tools,"测延迟",()->measure(key));
+        if(pending.contains(sig)){latencyBtn.setEnabled(false);latencyBtn.setAlpha(0.5f);}
+        tool(tools,"编辑",()->editSheet(key));
         if(index>0){tool(tools,"更多",()->routeMenu(key,index,count));}
-        panel.setOnClickListener(v->pick(key));card.setOnClickListener(v->pick(key));
-        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=Ui.dp(ctx,10);panel.setLayoutParams(lp);return panel;
+        // The panel is the single select target; tools remain its children in the link chain.
+        panel.setOnClickListener(v->pick(key));
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=Ui.dp(ctx,television?14:10);panel.setLayoutParams(lp);return panel;
     }
-    private void tool(LinearLayout parent,String text,Runnable click){TextView b=action(text,false);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1);lp.rightMargin=Ui.dp(ctx,5);parent.addView(b,lp);b.setOnClickListener(v->click.run());}
+    private TextView tool(LinearLayout parent,String text,Runnable click){TextView b=action(text,false);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1);lp.rightMargin=Ui.dp(ctx,5);parent.addView(b,lp);b.setOnClickListener(v->click.run());return b;}
     private interface Mutation {void apply(Server s);}
     private boolean change(Mutation mutation,boolean switched,String message){
         if(released)return false;
@@ -189,6 +238,17 @@ final class ServerLinesPage extends FrameLayout {
         if(primary){proxy.setEnabled(false);proxy.setChecked(s.path!=null&&!s.path.isEmpty());}
         TextView error=label("",12,Ui.errorText(ctx));error.setVisibility(GONE);box.addView(error);
         TextView save=action(adding?"添加线路":"保存更改",true);box.addView(save);
+        if(TvUi.isTv(ctx)){
+            TvConfigUi.imeNext(name,address);
+            TvConfigUi.imeNext(address,path);
+            TvConfigUi.imeSubmit(path,save);
+            box.post(()->{
+                if(released||sheetLayer==null)return;
+                TvUi.decorate(box);
+                TvConfigUi.linkTree(box);
+                (name.isEnabled()?name:address).requestFocus();
+            });
+        }
         save.setOnClickListener(v->{
             final ServerLineAddress a;
             try{a=ServerLineAddress.parse(address.getText().toString(),path.getText().toString(),https.isChecked());}
@@ -217,7 +277,7 @@ final class ServerLinesPage extends FrameLayout {
                     switched=id(current).equals(now.activeLineId);
                 }
                 // No credential fields are copied from the stale opening record or form.
-                store.putServer(now);target=now;
+                if(!store.putServerChecked(now,false)){error.setText("线路保存失败，请重试");error.setVisibility(VISIBLE);return;}target=now;
             }
             cancelTests();closeSheet();renderLines();setStatus(adding?"已添加线路，点击卡片使用":"已保存线路");
             if(done!=null){done.onChanged();if(switched)done.onSwitched();}
@@ -227,19 +287,26 @@ final class ServerLinesPage extends FrameLayout {
     private String editableSignature(Server.Line l){return l.name+"\n"+l.url+"\n"+l.path+"\n"+l.reverseProxy;}
     private EditText field(LinearLayout box,String hint,String value){
         TextView caption=label(hint,12,Ui.TEXT_MUTE);caption.setPadding(0,Ui.dp(ctx,10),0,Ui.dp(ctx,3));box.addView(caption);
-        EditText e=new EditText(ctx);e.setText(value==null?"":value);e.setHint(hint);e.setTextColor(Ui.TEXT);e.setHintTextColor(Ui.TEXT_MUTE);e.setTextSize(14);e.setSingleLine(true);
-        e.setInputType(InputType.TYPE_CLASS_TEXT);e.setPadding(Ui.dp(ctx,12),Ui.dp(ctx,10),Ui.dp(ctx,12),Ui.dp(ctx,10));
+        EditText e=new EditText(ctx);e.setText(value==null?"":value);e.setHint(hint);e.setTextColor(Ui.TEXT);e.setHintTextColor(Ui.TEXT_MUTE);
+        TvConfigUi.field(e,14f,18f);e.setSingleLine(true);
+        e.setInputType(InputType.TYPE_CLASS_TEXT);e.setPadding(Ui.dp(ctx,12),Ui.dp(ctx,TvUi.isTv(ctx)?14:10),Ui.dp(ctx,12),Ui.dp(ctx,TvUi.isTv(ctx)?14:10));
         e.setBackground(Ui.inputSurface(ctx));UiStyle.role(e,"servers.input");
         box.addView(e,new LinearLayout.LayoutParams(-1,-2));return e;
     }
     private LinearLayout openSheet(String title){
         if(released)return null;closeSheet();cancelTests();
-        FrameLayout layer=new FrameLayout(ctx);layer.setBackgroundColor(Ui.BG);layer.setClickable(true);sheetLayer=layer;
+        final boolean television=TvUi.isTv(ctx);
+        returnFocus=television?findFocus():null;
+        FrameLayout layer=new FrameLayout(ctx);layer.setBackgroundColor(television?Ui.alpha(Ui.BG,0.82f):Ui.BG);layer.setClickable(true);sheetLayer=layer;
         ScrollView scroll=new ScrollView(ctx);scroll.setFillViewport(false);scroll.setVerticalScrollBarEnabled(false);
-        FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM);lp.setMargins(Ui.dp(ctx,12),Ui.dp(ctx,16),Ui.dp(ctx,12),Ui.dp(ctx,12));
+        int screenWidth=getWidth()>0?getWidth():getResources().getDisplayMetrics().widthPixels;
+        FrameLayout.LayoutParams lp=television
+                ?new FrameLayout.LayoutParams(Math.min(Ui.dp(ctx,760),Math.max(Ui.dp(ctx,360),screenWidth-Ui.dp(ctx,96))),-2,Gravity.CENTER)
+                :new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM);
+        if(!television)lp.setMargins(Ui.dp(ctx,12),Ui.dp(ctx,16),Ui.dp(ctx,12),Ui.dp(ctx,12));
         layer.addView(scroll,lp);
-        LinearLayout box=vertical();box.setPadding(Ui.dp(ctx,18),Ui.dp(ctx,16),Ui.dp(ctx,18),Ui.dp(ctx,12));box.setClickable(true);GlassButton.apply(box,22);UiStyle.protect(box);scroll.addView(box);
-        TextView heading=label(title,19,Ui.ACCENT);heading.setTypeface(null,Typeface.BOLD);box.addView(heading);
+        LinearLayout box=vertical();box.setPadding(Ui.dp(ctx,television?24:18),Ui.dp(ctx,television?20:16),Ui.dp(ctx,television?24:18),Ui.dp(ctx,television?18:12));box.setClickable(!television);GlassButton.apply(box,22);UiStyle.protect(box);scroll.addView(box);
+        TextView heading=label(title,television?22:19,Ui.ACCENT);heading.setTypeface(null,Typeface.BOLD);box.addView(heading);
         layer.setOnClickListener(v->closeSheet());addView(layer,new FrameLayout.LayoutParams(-1,-1));
         keyboardListener=()->{
             android.graphics.Rect visible=new android.graphics.Rect();layer.getWindowVisibleDisplayFrame(visible);
@@ -250,6 +317,13 @@ final class ServerLinesPage extends FrameLayout {
                 lp.bottomMargin=margin;lp.height=Math.min(max,Math.max(Ui.dp(ctx,80),box.getMeasuredHeight()));scroll.setLayoutParams(lp);
             }
         };layer.getViewTreeObserver().addOnGlobalLayoutListener(keyboardListener);
+        // Children are added by the caller after this returns; link and focus on the next pass.
+        if(television)box.post(()->{
+            if(released||sheetLayer!=layer)return;
+            TvUi.decorate(box);
+            TvConfigUi.linkTree(box);
+            if(layer.findFocus()==null)TvConfigUi.focusFirst(box);
+        });
         return box;
     }
     private void closeSheet(){
@@ -258,7 +332,9 @@ final class ServerLinesPage extends FrameLayout {
         keyboardListener=null;
         InputMethodManager ime=(InputMethodManager)ctx.getSystemService(Context.INPUT_METHOD_SERVICE);
         if(ime!=null)ime.hideSoftInputFromWindow(sheetLayer.getWindowToken(),0);
+        View restore=returnFocus;returnFocus=null;
         removeView(sheetLayer);sheetLayer=null;
+        if(TvUi.isTv(ctx)&&restore!=null&&restore.isAttachedToWindow()&&!restore.isFocused())restore.requestFocus();
     }
 
     /** Token-free System/Info/Public round trip, serial to avoid request floods. */
@@ -270,7 +346,7 @@ final class ServerLinesPage extends FrameLayout {
             if(!ServerBlock.blocked(now)&&!ServerBlock.blocked(root(now,l))&&!ServerBlock.blocked(l.path)){jobs.add(l);pending.add(signature(now,l));}
         }
         if(jobs.isEmpty()){setStatus("没有可检测的线路");return;}
-        final Server snapshot=Server.fromJson(now.toJson());renderLines();setStatus("连接延迟检测中…");
+        final Server snapshot=Server.fromJson(now.toJson());setStatus("连接延迟检测中…");
         worker=new Thread(()->{
             for(Server.Line l:jobs){
                 if(generation!=testGeneration||Thread.currentThread().isInterrupted())return;
@@ -292,7 +368,7 @@ final class ServerLinesPage extends FrameLayout {
                 });
             }
             handler.post(()->{if(!released&&generation==testGeneration){pending.clear();worker=null;renderLines();setStatus("连接延迟检测完成");}});
-        },"server-line-latency");worker.start();
+        },"server-line-latency");worker.start();renderLines();
     }
     private void cancelTests(){testGeneration++;if(worker!=null)worker.interrupt();pending.clear();handler.removeCallbacksAndMessages(null);}
     private void setStatus(String text){if(status!=null)status.setText(text);}
