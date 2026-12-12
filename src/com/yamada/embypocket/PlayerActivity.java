@@ -142,7 +142,7 @@ public class PlayerActivity extends TvActivity implements PlaybackBackend.Listen
     private ProgressBar buffering;
     private TextView bufferRateView,bufferCenterText;
     private String videoLayoutMode="fit";
-    private android.widget.ImageView btnAudio, btnSub, previousButton, lockButton;
+    private android.widget.ImageView btnAudio, btnSub, previousButton;
     private android.widget.ImageView btnPlay;
     /** Aspect control in the top bar; its tint reports whether the picture is untouched. */
     private android.widget.ImageView cropButton;
@@ -151,6 +151,8 @@ public class PlayerActivity extends TvActivity implements PlaybackBackend.Listen
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private boolean dragging;
+    /** No touch scrub exists; retained only so the shared tick/report guards read false. */
+    private boolean seeking;
     private boolean chromeVisible = true;
     private boolean released;
     private long fetchedDuration;
@@ -192,13 +194,9 @@ public class PlayerActivity extends TvActivity implements PlaybackBackend.Listen
             Server playing = PocketApp.store().server(getIntent().getStringExtra(EXTRA_SERVER_ID));
             if (playing != null) ResumeHidden.forget(this, playing, getIntent().getStringExtra(EXTRA_ITEM_ID));
         } catch (Throwable ignored) {}
-        manualPortrait=b!=null&&b.getBoolean("orientation_portrait",false);
         if(b!=null) videoLayoutMode=b.getString("video_layout_mode",videoLayoutMode);
-        // A television is a fixed landscape surface: the player exposes no portrait toggle there.
-        // Phones keep the stored manual rotation exactly as before.
-        if (TvUi.isTv(this)) manualPortrait=false;
-        setRequestedOrientation(manualPortrait?android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                :android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);
+        // TV product: the player is a fixed landscape surface; there is no phone portrait toggle.
+        setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (Build.VERSION.SDK_INT >= 21) {
             getWindow().setStatusBarColor(Color.BLACK);
@@ -372,26 +370,6 @@ public class PlayerActivity extends TvActivity implements PlaybackBackend.Listen
     }
 
     /* ---------------------------------------------------------------- ui */
-
-private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 2.5f, 3f};
-
-
-
-    private void bumpSpeed(int dir) {
-        int at = 0;
-        for (int i = 0; i < SPEEDS.length; i++) if (Math.abs(SPEEDS[i] - speed) < 0.001f) at = i;
-        int next = Math.max(0, Math.min(SPEEDS.length - 1, at + dir));
-        speed = SPEEDS[next];
-        if (backend != null) backend.setSpeed(speed);
-        updateSpeedViews();
-        showChrome();
-    }
-
-    private void updateSpeedViews() {
-        String label = String.format(java.util.Locale.US,"%.2f",speed).replaceAll("0$", "") + "×";
-        
-        if (speedPillValue != null) speedPillValue.setText(label);
-    }
 
     /** Chapters + the next episode, taken from the item detail. */
     private void loadContext() {
@@ -705,36 +683,17 @@ private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 
         }
     }
 
-    /** Every double tap on the video toggles pause/play; never seeks. */
-    private void doubleTap(float x,int width) {
-        if(locked) return;
-        togglePlay();
-        showHud(explicitPaused?"暂停":"继续播放",fmt(reportPosition()),0);
-        hideHudSoon();
-    }
     /* ------------------------------------------------------------- chrome/ui */
 
     private FlipClockView clock;
     private TextView durationView, captionView, hudTitle, hudValue;
-    private android.widget.ImageView lockChip;
     private LinearLayout seekRow, transportRow, optionsRow;
     private int safeLeft,safeRight,safeTop,safeBottom;
     private float osdScale=1f;
-    private View gestureLayer, hudBox, leftRail, hudBarFill;
-    private boolean locked;
-    private long seekBasePos, seekTargetPos;
+    private View hudBox, hudBarFill;
     private boolean wasPip;
-    private boolean manualPortrait;
-    private boolean seeking;
-    private float touchDownX, touchDownY;
-    private float gestureBrightness;
-    private int gestureVolume;
-
-    private final PlayerGestures gestures = new PlayerGestures(28);
 
     private ChapterBar chapterBar;
-    private View speedPill;
-    private TextView speedPillValue;
     private android.widget.ImageView nextChip;
     /** True once the next episode's head is actually sitting in the disk cache. */
     private boolean preloadReady;
@@ -749,9 +708,6 @@ private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 
     private String nextItemId = "", nextItemTitle = "";
     /** Preload fires once per playback, at the configured percentage of the runtime. */
     private boolean preloadFired;
-    private long lastTapAt;
-    private float lastTapX;
-    private final Runnable singleTap = () -> { if (!locked) toggleChrome(); };
 
     private android.graphics.drawable.Drawable osdCapsule() {
         // 全屏播放界面不跟随页面主题：始终是深色磨砂影院胶囊。
@@ -769,29 +725,10 @@ private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 
                 Math.round(Color.blue(a) * (1f - k) + Color.blue(b) * k));
     }
 
-    private View buildSpeedPill() {
-        LinearLayout pill = new LinearLayout(this);
-        pill.setOrientation(LinearLayout.VERTICAL);
-        pill.setGravity(Gravity.CENTER);
-        pill.setPadding(0,dp(5),0,dp(5));
-        pill.setBackground(osdCapsule());
-        TextView plus=plainText("+",24f,false);
-        plus.setGravity(Gravity.CENTER);
-        plus.setContentDescription("加快播放速度");
-        plus.setOnClickListener(v -> bumpSpeed(1));
-        pill.addView(plus,new LinearLayout.LayoutParams(-1,0,1f));
-        speedPillValue=plainText("1.0×",14f,false);
-        speedPillValue.setGravity(Gravity.CENTER);
-        speedPillValue.setOnClickListener(v -> pickSpeed());
-        pill.addView(speedPillValue,new LinearLayout.LayoutParams(-1,0,1f));
-        TextView minus=plainText("−",24f,false);
-        minus.setGravity(Gravity.CENTER);
-        minus.setContentDescription("减慢播放速度");
-        minus.setOnClickListener(v -> bumpSpeed(-1));
-        pill.addView(minus,new LinearLayout.LayoutParams(-1,0,1f));
-        return pill;
-    }
-
+    /**
+     * TV-only player: every control is reachable from the remote. Touch gestures, a touch-only
+     * lock surface, screenshot and speed +/- rails are phone interaction and are intentionally absent.
+     */
     /** Pulls the item's Logo image and swaps it in for the text title, silently failing to text. */
     private void loadTitleLogo() {
         final Server server = logoServer();
@@ -918,21 +855,6 @@ private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 
         return bar;
     }
 
-    private View buildLeftRail() {
-        LinearLayout rail=new LinearLayout(this);
-        rail.setOrientation(LinearLayout.VERTICAL);
-        rail.setGravity(Gravity.CENTER);
-        rail.setBackground(osdCapsule());
-        android.widget.ImageView shot=icon(PlayerIcons.CAMERA,"截图",22);
-        shot.setOnClickListener(v -> captureFrame());
-        rail.addView(shot,new LinearLayout.LayoutParams(-1,dp(40)));
-        rail.addView(new View(this),new LinearLayout.LayoutParams(1,0,1f));
-        lockButton=icon(PlayerIcons.UNLOCK,"锁定控制",24);
-        lockButton.setOnClickListener(v -> setLocked(true));
-        rail.addView(lockButton,new LinearLayout.LayoutParams(-1,dp(40)));
-        return rail;
-    }
-
     /** Overlay container fills the viewport; its individual rows have reference anchors. */
     private View buildBottomBar() {
         FrameLayout bar=new FrameLayout(this);
@@ -1032,6 +954,27 @@ private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 
         android.widget.ImageView queue=icon(PlayerIcons.QUEUE,"选集 / 播放列表",22);
         queue.setOnClickListener(v -> showEpisodeQueue());
         optionsRow.addView(queue,new LinearLayout.LayoutParams(0,-1,1f));
+        // The two bottom groups are separate containers with a wide gap, so the platform's
+        // geometric search does not reliably cross from 下一集 into the option row: a viewer
+        // pressing right after Play could not reach 弹幕/音轨/字幕/选集 at all. Link the chain
+        // explicitly, left-to-right, so every remote-reachable control is actually reachable.
+        previousButton.setId(View.generateViewId());
+        btnPlay.setId(View.generateViewId());
+        nextChip.setId(View.generateViewId());
+        btnDanmaku.setId(View.generateViewId());
+        btnAudio.setId(View.generateViewId());
+        btnSub.setId(View.generateViewId());
+        queue.setId(View.generateViewId());
+        previousButton.setNextFocusRightId(btnPlay.getId());
+        btnPlay.setNextFocusRightId(nextChip.getId());
+        nextChip.setNextFocusRightId(btnDanmaku.getId());
+        btnDanmaku.setNextFocusLeftId(nextChip.getId());
+        btnDanmaku.setNextFocusRightId(btnAudio.getId());
+        btnAudio.setNextFocusLeftId(btnDanmaku.getId());
+        btnAudio.setNextFocusRightId(btnSub.getId());
+        btnSub.setNextFocusLeftId(btnAudio.getId());
+        btnSub.setNextFocusRightId(queue.getId());
+        queue.setNextFocusLeftId(btnSub.getId());
         bar.addView(optionsRow,new FrameLayout.LayoutParams(1,1));
         return bar;
     }
@@ -1148,66 +1091,28 @@ private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 
         getWindow().getDecorView().setSystemUiVisibility(flags);
     }
 
-    private void place(View view,int kind) {
-        PlayerOsdGeometry.Box box=PlayerOsdGeometry.box(kind,root.getWidth(),root.getHeight(),safeLeft,safeTop,safeRight,safeBottom);
-        FrameLayout.LayoutParams old=(FrameLayout.LayoutParams)view.getLayoutParams();
-        if(old.width==box.w&&old.height==box.h&&old.leftMargin==box.x&&old.topMargin==box.y) return;
-        FrameLayout.LayoutParams p=new FrameLayout.LayoutParams(box.w,box.h);
-        p.leftMargin=box.x;p.topMargin=box.y;
-        view.setLayoutParams(p);
-    }
-
     private void layoutReferenceChrome() {
         int width=root.getWidth(),height=root.getHeight();
         if(width<=0||height<=0) return;
         float density=getResources().getDisplayMetrics().density;
-        boolean tv=TvUi.isTv(this);
-        if(tv) {
-            // Independent ten-foot branch: boxes and type both come from the device density,
-            // never from the phone's pixel/density scale ratio.
-            osdScale=PlayerOsdGeometry.tvScale(width,height,density);
-            placeTv(chromeTop,PlayerOsdGeometry.TOP,density);
-            placeTv(captionView,PlayerOsdGeometry.CAPTION,density);
-            placeTv(seekRow,PlayerOsdGeometry.SEEK,density);
-            placeTv(transportRow,PlayerOsdGeometry.TRANSPORT,density);
-            placeTv(optionsRow,PlayerOsdGeometry.OPTIONS,density);
-            placeTv(leftRail,PlayerOsdGeometry.LEFT,density);
-            placeTv(speedPill,PlayerOsdGeometry.SPEED,density);
-            placeTv(lockChip,PlayerOsdGeometry.UNLOCK,density);
-            titleView.setTextSize(20f);
-            if(titleLogo!=null&&titleLogo.getLayoutParams()!=null){
-                // The ten-foot top bar is a fixed 56dp plate; keep the wordmark inside it so a
-                // 1.3x scale cannot clip the logo against the bar padding.
-                titleLogo.getLayoutParams().height=Math.min(dp(40),Math.round(dp(44)*osdScale));
-                titleLogo.requestLayout();
-            }
-            captionView.setTextSize(20f);
-            clock.setTextSize(16f);
-            durationView.setTextSize(16f);
-            speedPillValue.setTextSize(15f);
-            transportRow.setPadding(dp(10),0,dp(10),0);
-            optionsRow.setPadding(dp(10),0,dp(10),0);
-        } else {
-            osdScale=PlayerOsdGeometry.scale(width,height)/density;
-            place(chromeTop,PlayerOsdGeometry.TOP);
-            place(captionView,PlayerOsdGeometry.CAPTION);
-            place(seekRow,PlayerOsdGeometry.SEEK);
-            place(transportRow,PlayerOsdGeometry.TRANSPORT);
-            place(optionsRow,PlayerOsdGeometry.OPTIONS);
-            place(leftRail,PlayerOsdGeometry.LEFT);
-            place(speedPill,PlayerOsdGeometry.SPEED);
-            place(lockChip,PlayerOsdGeometry.UNLOCK);
-            titleView.setTextSize(18f*osdScale);
-            if(titleLogo!=null&&titleLogo.getLayoutParams()!=null){titleLogo.getLayoutParams().height=Math.round(dp(38)*osdScale);titleLogo.requestLayout();}
-            captionView.setTextSize(19f*osdScale);
-            clock.setTextSize(13f*osdScale);
-            durationView.setTextSize(13f*osdScale);
-            speedPillValue.setTextSize(14f*osdScale);
+        // TV product: there is no non-TV branch; ten-foot boxes and type come from device density.
+        osdScale=PlayerOsdGeometry.tvScale(width,height,density);
+        placeTv(chromeTop,PlayerOsdGeometry.TOP,density);
+        placeTv(captionView,PlayerOsdGeometry.CAPTION,density);
+        placeTv(seekRow,PlayerOsdGeometry.SEEK,density);
+        placeTv(transportRow,PlayerOsdGeometry.TRANSPORT,density);
+        placeTv(optionsRow,PlayerOsdGeometry.OPTIONS,density);
+        titleView.setTextSize(20f);
+        if(titleLogo!=null&&titleLogo.getLayoutParams()!=null){
+            titleLogo.getLayoutParams().height=Math.min(dp(40),Math.round(dp(44)*osdScale));
+            titleLogo.requestLayout();
         }
-        resizeIcons(chromeTop);resizeIcons(chromeBottom);resizeIcons(leftRail);
-        resizeIcons(lockChip);
-        // resizeIcons keeps the drawable but not the state tint, so re-assert the aspect state
-        // after every geometry pass (rotation, insets, aspect change).
+        captionView.setTextSize(20f);
+        clock.setTextSize(16f);
+        durationView.setTextSize(16f);
+        transportRow.setPadding(dp(10),0,dp(10),0);
+        optionsRow.setPadding(dp(10),0,dp(10),0);
+        resizeIcons(chromeTop);resizeIcons(chromeBottom);
         updateCropIcon();
     }
 
@@ -1411,11 +1316,6 @@ private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 
         root.addView(danmakuView,new FrameLayout.LayoutParams(-1,-1));
         UiStyle.protect(danmakuView);
 
-        // Gesture surface sits right on the video; chrome goes above it.
-        gestureLayer = new View(this);
-        root.addView(gestureLayer, new FrameLayout.LayoutParams(-1, -1));
-        gestureLayer.setOnTouchListener(this::onGestureTouch);
-
         subView = new TextView(this);
         subView.setTextColor(Theme.get().style.subtitleText);
         subView.setTextSize(Theme.get().style.subtitleSize);
@@ -1442,28 +1342,12 @@ private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 
         chromeTop = buildTopBar();
         root.addView(chromeTop, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
 
-        leftRail = buildLeftRail();
-        FrameLayout.LayoutParams llp = new FrameLayout.LayoutParams(
-                -2, -2, Gravity.START | Gravity.CENTER_VERTICAL);
-        llp.leftMargin = dp(12);
-        root.addView(leftRail, llp);
-
         chromeBottom = buildBottomBar();
         root.addView(chromeBottom, new FrameLayout.LayoutParams(-1, -1));
 
-        speedPill = buildSpeedPill();
-        FrameLayout.LayoutParams spp = new FrameLayout.LayoutParams(
-                dp(44), -2, Gravity.END | Gravity.CENTER_VERTICAL);
-        spp.rightMargin = dp(8);
-        root.addView(speedPill, spp);
-
-        lockChip=icon(PlayerIcons.UNLOCK,"解锁控制",24);
-        lockChip.setVisibility(View.GONE);
-        lockChip.setOnClickListener(v -> setLocked(false));
-        root.addView(lockChip,new FrameLayout.LayoutParams(dp(44),dp(44)));
         // Protect native reference chrome from global style observer: it previously
         // repainted gradients as solid playerBarOpacity sheets and tinted the seek orange.
-        for(View overlay:new View[]{chromeTop,chromeBottom,leftRail,speedPill,lockChip,hudBox,gestureLayer,videoBox})
+        for(View overlay:new View[]{chromeTop,chromeBottom,hudBox,videoBox})
             UiStyle.protect(overlay);
         drawer = new PlayerDrawer(root,videoBox);
         // The frosted panel samples the video frame; tell it when the picture is actually
@@ -1476,20 +1360,20 @@ private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 
         configureReferenceWindow();
         root.post(this::layoutReferenceChrome);
         UiStyle.applyTree(root, "player");
-        if (TvUi.isTv(this)) {
-            // The player is a TV app before it is a phone app: D-pad focus rings, a focusable
-            // scrub bar and an initial focus on Play, all without touching the touch gestures.
-            seek.setFocusable(true);
-            seek.setFocusableInTouchMode(true);
-            seek.setOnKeyListener(this::onSeekKey);
-            // Leaving the bar cancels a live preview instead of leaving a stale thumb/target.
-            seek.setOnFocusChangeListener((v, hasFocus) -> {
-                if (!hasFocus) cancelTvSeekPreview();
-            });
-            root.postDelayed(() -> {
-                if (!released && chromeVisible && !locked && btnPlay != null) btnPlay.requestFocus();
-            }, 450L);
-        }
+        // TV product: the OSD is the focus owner. The scrub bar is D-pad navigable and the
+        // first show lands on Play; there is no touch surface to fall back on.
+        seek.setFocusable(true);
+        seek.setFocusableInTouchMode(true);
+        seek.setOnKeyListener(this::onSeekKey);
+        seek.setOnFocusChangeListener((v, hasFocus) -> {
+            if (!hasFocus) cancelTvSeekPreview();
+        });
+        if (seek.getId() == View.NO_ID) seek.setId(View.generateViewId());
+        seek.setNextFocusDownId(btnPlay.getId());
+        btnPlay.setNextFocusUpId(seek.getId());
+        root.postDelayed(() -> {
+            if (!released && chromeVisible && btnPlay != null) btnPlay.requestFocus();
+        }, 450L);
         ui.postDelayed(hideChrome, CHROME_HIDE_MS);
     }
 
@@ -1548,6 +1432,7 @@ private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 
         final String lineName = currentLineName(live);
         String[] items = {
                 "播放信息",
+                "播放速度（当前 " + String.format(java.util.Locale.US, "%.2f", speed).replaceAll("0$", "") + "×）",
                 "切换内核（当前 " + coreLabel() + "）",
                 "自动连播：" + (autoNext() ? "开" : "关"),
                 versions > 1 ? "版本切换（" + versions + " 个版本）" : "版本切换（仅 1 个）",
@@ -1557,14 +1442,15 @@ private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 
         drawer.showChoice("播放选项",PlayerDrawer.choices(items,-1),w -> {
             switch (w) {
                 case 0: showInfo(); break;
-                case 1: switchCoreDialog(); break;
-                case 2:
+                case 1: pickSpeed(); break;
+                case 2: switchCoreDialog(); break;
+                case 3:
                     prefs().edit().putBoolean("auto_next", !autoNext()).apply();
                     toast("自动连播已" + (autoNext() ? "打开" : "关闭"));
                     break;
-                case 3: pickVersion(); break;
-                case 4: pickLine(); break;
-                case 5: showDiagnostics(); break;
+                case 4: pickVersion(); break;
+                case 5: pickLine(); break;
+                case 6: showDiagnostics(); break;
                 default: break;
             }
         });
@@ -1860,148 +1746,10 @@ private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 
         boolean waiting=!failed&&backend!=null&&(!preparedFlag||backend.isBuffering())&&!explicitPaused&&!backgrounded;
         long rate=backend==null?0:backend.networkBytesPerSecond();
         bufferRateView.setText(BufferDisplay.speed(rate));
-        bufferRateView.setVisibility(chromeVisible&&!locked&&!pip&&!failed?View.VISIBLE:View.GONE);
+        bufferRateView.setVisibility(chromeVisible&&!pip&&!failed?View.VISIBLE:View.GONE);
         bufferCenterText.setText(BufferDisplay.status(waiting));
         bufferCenterText.setVisibility(waiting&&!pip?View.VISIBLE:View.GONE);
         buffering.setVisibility(waiting&&!pip?View.VISIBLE:View.GONE);
-    }
-
-    /* --------------------------------------------------------------- gestures */
-
-    private Runnable holdTick;
-    /** Speed held while a long press is down; the user's own choice is not overwritten. */
-    static final float HOLD_SPEED = 2f;
-    private boolean holdBoosting;
-
-    private final Runnable holdStart = () -> {
-        if (!gestures.longPress()) return;
-        int mode = gestures.mode();
-        if (mode != PlayerGestures.HOLD_BACK && mode != PlayerGestures.HOLD_FORWARD) return;
-        startSpeedBoost();
-        startHoldTicker();
-    };
-
-    /**
-     * Long press plays at a temporary multiple speed instead of scrubbing the timeline.
-     * Deliberately silent: no HUD, no text. The speed pill on the right already shows
-     * what is happening, and a caption in the middle of the picture is exactly what the
-     * user asked to remove.
-     */
-    private void startSpeedBoost() {
-        if (backend == null || holdBoosting) return;
-        holdBoosting = true;
-        backend.setSpeed(HOLD_SPEED);
-    }
-
-    private void stopSpeedBoost() {
-        if (!holdBoosting) return;
-        holdBoosting = false;
-        if (backend != null) backend.setSpeed(speed);
-    }
-
-    /**
-     * Keeps the temporary speed applied while the finger stays down: some backends drop a
-     * speed change on their own after a seek or a buffer refill. It only re-asserts the
-     * speed, it never draws anything.
-     */
-    private void startHoldTicker() {
-        holdTick = () -> {
-            if (backend == null) return;
-            int mode = gestures.mode();
-            if (mode != PlayerGestures.HOLD_BACK && mode != PlayerGestures.HOLD_FORWARD) return;
-            if (!holdBoosting) return;
-            backend.setSpeed(HOLD_SPEED);
-            ui.postDelayed(holdTick, 500);
-        };
-        ui.post(holdTick);
-    }
-
-    private boolean onGestureTouch(View v, MotionEvent e) {
-        int width = v.getWidth(), height = v.getHeight();
-        switch (e.getActionMasked()) {
-            case MotionEvent.ACTION_DOWN:
-                if (locked) {
-                    lockChip.setVisibility(View.VISIBLE);
-                    return true;
-                }
-                touchDownX = e.getX();
-                touchDownY = e.getY();
-                gestures.begin(e.getX(), e.getY(), width);
-                seeking = false;
-                seekBasePos = backend == null ? 0L : backend.positionMs();
-                seekTargetPos = seekBasePos;
-                gestureBrightness = currentBrightness();
-                gestureVolume = audioStreamVolume();
-                ui.removeCallbacks(holdStart);
-                ui.removeCallbacks(hideChrome);
-                ui.postDelayed(holdStart, 420);
-                return true;
-            case MotionEvent.ACTION_MOVE: {
-                if(locked) return true;
-                int mode = gestures.move(e.getX(), e.getY(), width, height);
-                if(gestures.moved()) ui.removeCallbacks(holdStart);
-                if (mode == PlayerGestures.SEEK) {
-                    long duration = effectiveDuration();
-                    long delta = PlayerGestures.seekDelta(e.getX() - touchDownX, width, duration);
-                    long target = seekBasePos + delta;
-                    target = duration > 0 ? Math.max(0, Math.min(duration, target)) : Math.max(0, target);
-                    seekTargetPos = target;
-                    seeking = true;
-                    clock.setText(fmt(target));
-                    if (duration > 0) seek.setProgress((int) (target * 1000 / duration));
-                    String sign = delta >= 0 ? "+" : "−";
-                    String chapter = chapterNameAt(target);
-                    showHud(chapter.isEmpty() ? "进度  " + sign + fmt(Math.abs(delta))
-                                    : chapter + "  " + sign + fmt(Math.abs(delta)),
-                            fmt(target), duration > 0 ? target / (float) duration : 0f);
-                } else if (mode == PlayerGestures.BRIGHTNESS) {
-                    float f = PlayerGestures.fraction(e.getY() - touchDownY, height);
-                    float target = Math.max(0.02f, Math.min(1f, gestureBrightness + f * 1.5f));
-                    setBrightness(target);
-                    showHud("亮度", PlayerGestures.clampPercent(target) + "%", target);
-                } else if (mode == PlayerGestures.VOLUME) {
-                    float f = PlayerGestures.fraction(e.getY() - touchDownY, height);
-                    int max = Math.max(1, audioStream().getStreamMaxVolume(AudioManager.STREAM_MUSIC));
-                    int target = Math.round(Math.max(0, Math.min(max, gestureVolume + f * max * 1.5f)));
-                    audioStream().setStreamVolume(AudioManager.STREAM_MUSIC, target, 0);
-                    showHud("音量", PlayerGestures.clampPercent(target / (float) max) + "%",
-                            target / (float) max);
-                }
-                return true;
-            }
-            case MotionEvent.ACTION_UP:
-            case MotionEvent.ACTION_CANCEL: {
-                ui.removeCallbacks(holdStart);
-                ui.removeCallbacks(holdTick);
-                stopSpeedBoost();
-                int mode = gestures.mode();
-                boolean moved = gestures.moved();
-                if (e.getActionMasked()==MotionEvent.ACTION_UP && !locked && mode == PlayerGestures.SEEK
-                        && seeking && backend != null) seekToReported(seekTargetPos);
-                gestures.cancel();
-                seeking = false;
-                hideHudSoon();
-                if (!locked && e.getActionMasked()==MotionEvent.ACTION_UP && !moved && mode == PlayerGestures.NONE
-                        && (e.getEventTime() - e.getDownTime()) < 280) {
-                    long now = android.os.SystemClock.uptimeMillis();
-                    if (now - lastTapAt < 320 && Math.abs(e.getX() - lastTapX) < dp(80)) {
-                        lastTapAt = 0;
-                        ui.removeCallbacks(singleTap);
-                        doubleTap(e.getX(), width);
-                    } else {
-                        lastTapAt = now;
-                        lastTapX = e.getX();
-                        ui.removeCallbacks(singleTap);
-                        ui.postDelayed(singleTap, 300);
-                    }
-                } else if (chromeVisible) {
-                    ui.postDelayed(hideChrome, CHROME_HIDE_MS);
-                }
-                return true;
-            }
-            default:
-                return false;
-        }
     }
 
     private void animateHudIn() {
@@ -2055,75 +1803,6 @@ private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 
                     .withEndAction(() -> { if (hudBox.getAlpha() == 0f) hudBox.setVisibility(View.GONE); }).start();
         }
     };
-
-    private AudioManager audioStream() {
-        return (AudioManager) getSystemService(Context.AUDIO_SERVICE);
-    }
-
-    private int audioStreamVolume() {
-        try { return audioStream().getStreamVolume(AudioManager.STREAM_MUSIC); } catch (Throwable t) { return 0; }
-    }
-
-    private float currentBrightness() {
-        try {
-            float b = getWindow().getAttributes().screenBrightness;
-            if (b >= 0f && b <= 1f) return b;
-            int sys = android.provider.Settings.System.getInt(getContentResolver(),
-                    android.provider.Settings.System.SCREEN_BRIGHTNESS, 128);
-            return Math.max(0.02f, Math.min(1f, sys / 255f));
-        } catch (Throwable t) {
-            return 0.5f;
-        }
-    }
-
-    private void setBrightness(float value) {
-        try {
-            android.view.WindowManager.LayoutParams lp = getWindow().getAttributes();
-            lp.screenBrightness = Math.max(0.02f, Math.min(1f, value));
-            getWindow().setAttributes(lp);
-        } catch (Throwable ignored) {}
-    }
-
-    private void setLocked(boolean on) {
-        locked = on;
-        ui.removeCallbacks(holdStart);
-        if(holdTick!=null) ui.removeCallbacks(holdTick);
-        gestures.cancel();seeking=false;
-        if (on) {
-            setChromeVisible(false);
-            lockChip.setVisibility(View.VISIBLE);
-        } else {
-            lockChip.setVisibility(View.GONE);
-            showChrome();
-        }
-    }
-
-    /** Grab the current frame into Pictures/EmbyPocket (API 26+). */
-    private void captureFrame() {
-        if (Build.VERSION.SDK_INT < 26) { toast("系统版本太低，无法截图"); return; }
-        try {
-            final android.graphics.Bitmap bmp = android.graphics.Bitmap.createBitmap(
-                    root.getWidth(), root.getHeight(), android.graphics.Bitmap.Config.ARGB_8888);
-            android.view.PixelCopy.request(getWindow(), bmp, result -> {
-                if (result != android.view.PixelCopy.SUCCESS) { toast("截图失败"); return; }
-                try {
-                    java.io.File dir = new java.io.File(getExternalFilesDir(null), "shots");
-                    if (!dir.exists()) dir.mkdirs();
-                    java.io.File out = new java.io.File(dir,
-                            "shot-" + System.currentTimeMillis() + ".png");
-                    java.io.FileOutputStream fos = new java.io.FileOutputStream(out);
-                    bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, fos);
-                    fos.close();
-                    toast("已保存 " + out.getName());
-                } catch (Throwable t) {
-                    toast("保存失败: " + t);
-                }
-            }, new android.os.Handler(Looper.getMainLooper()));
-        } catch (Throwable t) {
-            toast("截图失败: " + t);
-        }
-    }
-
 
     private android.widget.ImageView icon(int kind,String desc,int size) {
         android.widget.ImageView v=new android.widget.ImageView(this);
@@ -2431,7 +2110,6 @@ private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 
             if (w < speeds.length) {
                 speed = speeds[w];
                 if (backend != null) backend.setSpeed(speed);
-                updateSpeedViews();
             } else {
                 showInfo();
             }
@@ -2640,20 +2318,6 @@ private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 
         return "字幕 无";
     }
 
-    private void rotate() {
-        // The phone orientation control stays; a TV has no portrait form factor to rotate into.
-        if (TvUi.isTv(this)) return;
-        int o = getResources().getConfiguration().orientation;
-        if (o == Configuration.ORIENTATION_LANDSCAPE) {
-            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
-            manualPortrait = true;
-        } else {
-            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);
-            manualPortrait = false;
-        }
-        ui.postDelayed(this::showChrome, 500);
-    }
-
     /* ------------------------------------------------- Dolby Vision（照 Hills 的做法） */
 
     /** 片源的杜比视界档位：5 / 8 / 0（0 表示不是 DV 或未知）。 */
@@ -2800,7 +2464,7 @@ private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 
         setChromeVisible(true);
         ui.removeCallbacks(hideChrome);
         ui.postDelayed(hideChrome, CHROME_HIDE_MS);
-        if (TvUi.isTv(this) && chromeVisible && !locked) {
+        if (chromeVisible) {
             // First show lands on Play; pressing the key again while the OSD is already up
             // hands the remote to the scrub bar, which is the other thing a viewer reaches for.
             View focus=root.findFocus();
@@ -2811,21 +2475,16 @@ private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 
     }
 
     private void setChromeVisible(boolean v) {
-        v=v&&!locked;
         chromeVisible = v;
         animateChromeEdge(chromeTop, v, -dp(10));
         animateChromeEdge(chromeBottom, v, dp(10));
-        if (leftRail != null) animateChromeEdge(leftRail, v && !locked, 0);
-        if (speedPill != null) animateChromeEdge(speedPill, v && !locked, 0);
-        if (lockChip != null) lockChip.setVisibility(locked ? View.VISIBLE : View.GONE);
         if (v && backend != null) setPlayIcon(backend.isPlaying());
         if (!v) {
             cancelTvSeekPreview();
             // Drop focus out of the OSD so DPAD left/right seek again instead of moving an
             // invisible focus ring the viewer can no longer see.
             View focus=root==null?null:root.findFocus();
-            if (focus!=null&&(isInside(chromeTop,focus)||isInside(chromeBottom,focus)
-                    ||isInside(leftRail,focus)||isInside(speedPill,focus))) focus.clearFocus();
+            if (focus!=null&&(isInside(chromeTop,focus)||isInside(chromeBottom,focus))) focus.clearFocus();
         }
         updateHwChip();
         updateSystemBars();
@@ -2852,10 +2511,10 @@ private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 
             if (view.getVisibility() != View.VISIBLE) return;
             if (anim) {
                 view.animate().alpha(0f).translationY(slidePx).setDuration(150).setInterpolator(ease)
-                        .withEndAction(() -> { if (!chromeVisible || locked) view.setVisibility(View.GONE); }).start();
+                        .withEndAction(() -> { if (!chromeVisible) view.setVisibility(View.GONE); }).start();
             } else {
                 view.animate().alpha(0f).setDuration(120)
-                        .withEndAction(() -> { if (!chromeVisible || locked) view.setVisibility(View.GONE); }).start();
+                        .withEndAction(() -> { if (!chromeVisible) view.setVisibility(View.GONE); }).start();
             }
         }
     }
@@ -3025,9 +2684,7 @@ private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 
     private boolean hasOsdFocus() {
         if (!chromeVisible) return false;
         View focus=root==null?null:root.findFocus();
-        return focus!=null&&(isInside(chromeTop,focus)||isInside(chromeBottom,focus)
-                ||isInside(leftRail,focus)||isInside(speedPill,focus)
-                ||isInside(lockChip,focus));
+        return focus!=null&&(isInside(chromeTop,focus)||isInside(chromeBottom,focus));
     }
 
     private static boolean isTvSeekKey(int keyCode) {
@@ -3117,16 +2774,34 @@ private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 
         switch (keyCode) {
             case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
             case KeyEvent.KEYCODE_HEADSETHOOK:
-                togglePlay(); return true;
+                // Only the initial press toggles; a held remote must not flap play/pause.
+                if(e.getRepeatCount()==0) togglePlay();
+                return true;
+            case KeyEvent.KEYCODE_MENU:
+                // Most TV remotes carry a MENU key: open the same 播放选项 sheet the on-screen
+                // "更多" button opens, instead of letting the key fall through to the system.
+                if (!chromeVisible) showChrome();
+                showMenu(); return true;
+            case KeyEvent.KEYCODE_INFO:
+                // INFO is the remote's "what am I watching" key; mirror 播放信息.
+                showInfo(); return true;
             case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD:
                 nudge(10); return true;
             case KeyEvent.KEYCODE_MEDIA_REWIND:
                 nudge(-10); return true;
             case KeyEvent.KEYCODE_MEDIA_NEXT:
-                if(!nextItemId.isEmpty()) playNext();
+                // Ignore auto-repeat so holding NEXT does not skip several episodes.
+                if(e.getRepeatCount()==0&&!nextItemId.isEmpty()) playNext();
                 return true;
             case KeyEvent.KEYCODE_MEDIA_PREVIOUS:
-                if(!previousItemId.isEmpty()) playPrevious();
+                if(e.getRepeatCount()==0&&!previousItemId.isEmpty()) playPrevious();
+                return true;
+            case KeyEvent.KEYCODE_CHANNEL_UP:
+                // TV remotes carry CH+/-; in a series they mean next / previous episode.
+                if(e.getRepeatCount()==0&&!nextItemId.isEmpty()) playNext();
+                return true;
+            case KeyEvent.KEYCODE_CHANNEL_DOWN:
+                if(e.getRepeatCount()==0&&!previousItemId.isEmpty()) playPrevious();
                 return true;
             case KeyEvent.KEYCODE_DPAD_CENTER:
             case KeyEvent.KEYCODE_ENTER:
@@ -3240,7 +2915,6 @@ private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 
     @Override
     protected void onSaveInstanceState(Bundle state) {
         state.putLong("playback_position_ms", reportPosition());
-        state.putBoolean("orientation_portrait", manualPortrait);
         state.putString("video_layout_mode", videoLayoutMode);
         super.onSaveInstanceState(state);
     }

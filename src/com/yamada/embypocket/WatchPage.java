@@ -20,7 +20,6 @@ final class WatchPage extends FrameLayout implements TraktSync.Listener {
     private final EntryPills entries;
     private final LinearLayout body;
     private final ScrollView contentScroll;
-    private final WatchResume resume;
     private final TvWatchResume tvResume;
     private LinearLayout tvCloud;
     private int tvWidth;
@@ -50,7 +49,6 @@ final class WatchPage extends FrameLayout implements TraktSync.Listener {
         body=WatchViews.column(host.ctx()); int pad=Ui.pagePad(host.ctx()); body.setPadding(pad,Ui.dp(host.ctx(),10),pad,bottomClearance+Ui.dp(host.ctx(),12));
         contentScroll.addView(body,new FrameLayout.LayoutParams(-1,-2));
         addView(column,new FrameLayout.LayoutParams(-1,-1));
-        resume=new WatchResume(host,(server,item)->ContinueRow.make(host.ctx(),server,item,()->host.openItem(server.id,item.optString("Id"),ResumeData.title(item)),v->{localActions(server.id,item,false);return true;}));
         tvResume=TvUi.isTv(host.ctx())?new TvWatchResume(host,(server,item,width)->ContinueRow.make(host.ctx(),server,item,width,()->host.openItem(server.id,item.optString("Id"),ResumeData.title(item)),v->{localActions(server.id,item,false);return true;}),this::linkTvRows):null;
     }
     @Override protected void onSizeChanged(int w,int h,int ow,int oh) {
@@ -58,7 +56,7 @@ final class WatchPage extends FrameLayout implements TraktSync.Listener {
         if (tvResume!=null && w!=ow) { tvWidth=w;removeCallbacks(tvReflow);post(tvReflow); }
     }
     private int contentWidth() { return TvHomeLayout.contentWidth(host.ctx(),tvWidth); }
-    private void stopResume() { if(tvResume!=null)tvResume.stop();else resume.stop(); }
+    private void stopResume() { if(tvResume!=null)tvResume.stop(); }
     private void linkTvRows() {
         if(tvResume==null)return;
         TvUi.decorate(body);
@@ -171,10 +169,10 @@ final class WatchPage extends FrameLayout implements TraktSync.Listener {
         if(released)return;
         TvHomeFocus.State saved=TvHomeFocus.capture(body,contentScroll);
         if(selected==0) {
-            View presenter=tvResume==null?resume:tvResume;
+            View presenter=tvResume;
             if(presenter.getParent()!=body) { body.removeAllViews();tvCloud=null;body.addView(presenter); }
             shownPlayback=null;
-            if(attached){if(tvResume==null)resume.reload();else tvResume.reload();}
+            if(attached&&tvResume!=null)tvResume.reload();
             syncPlayback();linkTvRows();TvHomeFocus.restore(body,contentScroll,saved);
             return;
         }

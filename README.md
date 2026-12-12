@@ -86,14 +86,13 @@ src/com/yamada/embypocket/
   HomePage.java          首页：轮播 + 继续观看 + 媒体库
   HeroPager.java         剧场轮播（含预告片播放与静音策略）
   DetailActivity.java    详情页：预选版本/音轨、剧集、演职人员
-  PlayerActivity.java    播放器：OSD、手势、内核切换、版本/线路切换、播放诊断
+  PlayerActivity.java    播放器：TV OSD（十尺焦点链）、内核切换、版本/线路切换、播放诊断
   play/                  ExoBackend / MpvBackend / PlaybackBackend 抽象
   Glass.java             液态玻璃材质（AGSL + 回退 CPU 实现）
   UiStyle.java           视觉 Token 引擎（角色 → 字号/字重/颜色）
   Theme.java             四套主题预设与调色
   TraktSync.java         Trakt OAuth / 同步
   CapyBackup.java 等     第三方备份格式读写
-  ServerClip.java        剪贴板服务器信息识别
 libs/                    Java 依赖 jar（不带源码，见 NOTICE）
 lib/arm64-v8a/           预编译原生库（libmpv / FFmpeg）
 assets/                  着色器、词典、证书、图标资源

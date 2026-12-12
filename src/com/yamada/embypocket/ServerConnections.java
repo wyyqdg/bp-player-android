@@ -85,7 +85,9 @@ final class ServerConnections {
             });
             return;
         }
-        if(original.token!=null&&!original.token.isEmpty()&&original.userId!=null&&!original.userId.isEmpty()){
+        // force=true (user re-login) must skip the cached-token shortcuts below so the server
+        // actually receives AuthenticateByName instead of being silently trusted.
+        if(!force&&original.token!=null&&!original.token.isEmpty()&&original.userId!=null&&!original.userId.isEmpty()){
             Integer knownBox=states.get(original.id);
             int known=knownBox==null?UNKNOWN:knownBox;
             if(known==READY)return;

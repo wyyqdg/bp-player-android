@@ -370,7 +370,7 @@ final class ServerLinesPage extends FrameLayout {
             handler.post(()->{if(!released&&generation==testGeneration){pending.clear();worker=null;renderLines();setStatus("连接延迟检测完成");}});
         },"server-line-latency");worker.start();renderLines();
     }
-    private void cancelTests(){testGeneration++;if(worker!=null)worker.interrupt();pending.clear();handler.removeCallbacksAndMessages(null);}
+    private void cancelTests(){testGeneration++;if(worker!=null)worker.interrupt();worker=null;pending.clear();handler.removeCallbacksAndMessages(null);}
     private void setStatus(String text){if(status!=null)status.setText(text);}
     static String join(String base,String path){return ServerLineAddress.join(base,path);}
 

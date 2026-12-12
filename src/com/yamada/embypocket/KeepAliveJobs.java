@@ -469,6 +469,9 @@ public final class KeepAliveJobs extends JobService {
             schedule(this,s,a,a.nextDue>0?a.nextDue:System.currentTimeMillis());
             return false;
         }
+        // An early or system-requeued job must not start before the plan's next due time,
+        // or it races the schedule and plays twice.
+        if(a.nextDue>0&&a.nextDue>System.currentTimeMillis()){schedule(this,s,a,a.nextDue);return false;}
         if(active!=null){
             schedule(this,s,a,System.currentTimeMillis()+YIELD);
             return false;
@@ -481,10 +484,15 @@ public final class KeepAliveJobs extends JobService {
     @Override public boolean onStopJob(JobParameters params){
         Run r=mine;if(r==null||r.params!=params)return false;
         mine=null;if(active==r)active=null;if(r.cancel!=null)r.cancel.run();
-        prefs(this).edit().putString(r.key+"status","系统暂停了任务，等待重试").apply();return true;
+        // Mirror the manual-stop bookkeeping (keep credit + reschedule) so the system backoff and
+        // our own schedule do not double-track. return false: our reschedule owns the next run.
+        creditPlayed(r);
+        prefs(this).edit().putString(r.key+"status","系统暂停了任务，等待重试").apply();
+        reschedule(r.server,r.config,RETRY,"系统暂停了任务，等待重试");
+        return false;
     }
     @Override public void onDestroy(){
-        Run r=mine;if(r!=null){mine=null;if(active==r)active=null;if(r.cancel!=null)r.cancel.run();}
+        Run r=mine;if(r!=null){mine=null;if(active==r)active=null;if(r.cancel!=null)r.cancel.run();creditPlayed(r);Context c=PocketApp.ctx();if(c!=null)prefs(c).edit().putString(r.key+"status","已停止（进程销毁）").apply();}
         super.onDestroy();
     }
 }

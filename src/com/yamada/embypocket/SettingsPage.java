@@ -64,7 +64,9 @@ public final class SettingsPage extends FrameLayout {
     private TextView text(String value,float size,int color,boolean title){
         TextView v=new TextView(activity);v.setText(value);v.setTextColor(color);
         // Couch typography is explicit, not a side effect of the user's phone font preset.
-        float resolved=television?(size>=24?28:size>=15?18:14):size*Math.max(.8f,Math.min(1.35f,Theme.get().style.fontScale));
+        // Very large explicit sizes (e.g. the 40sp Trakt device code) must survive the couch
+        // clamp; only mid/large body sizes are normalised down to the 28sp couch maximum.
+        float resolved=television?(size>=32?size:size>=24?28:size>=15?18:14):size*Math.max(.8f,Math.min(1.35f,Theme.get().style.fontScale));
         v.setTextSize(resolved);
         v.setTypeface(UiStyle.typeface(activity,title));v.setIncludeFontPadding(false);return v;
     }
@@ -1227,18 +1229,23 @@ public final class SettingsPage extends FrameLayout {
     private void showTraktCode(TraktSync sync){
         if(activity.isFinishing()||sync.userCode().isEmpty())return;
         if(traktDialog!=null&&traktDialog.isShowing())return;
-        android.content.ClipboardManager clip=(android.content.ClipboardManager)activity.getSystemService(Context.CLIPBOARD_SERVICE);
-        if(clip!=null)clip.setPrimaryClip(android.content.ClipData.newPlainText("Trakt 授权码",sync.userCode()));
-        LinearLayout content=new LinearLayout(activity);content.setOrientation(LinearLayout.VERTICAL);content.setGravity(Gravity.CENTER);content.setPadding(dp(20),dp(12),dp(20),dp(8));
+        // Copying to the clipboard only helps where something can paste; on TV show the code on screen.
+        if(!television){
+            android.content.ClipboardManager clip=(android.content.ClipboardManager)activity.getSystemService(Context.CLIPBOARD_SERVICE);
+            if(clip!=null)clip.setPrimaryClip(android.content.ClipData.newPlainText("Trakt 授权码",sync.userCode()));
+        }
+        LinearLayout content=new LinearLayout(activity);content.setOrientation(LinearLayout.VERTICAL);content.setGravity(Gravity.CENTER);content.setPadding(dp(20),dp(14),dp(20),dp(8));
+        TextView instruction=text("手机浏览器打开 "+sync.verificationUrl()+"，输入下方设备码",13,Ui.TEXT_DIM,false);instruction.setGravity(Gravity.CENTER);LinearLayout.LayoutParams ip=new LinearLayout.LayoutParams(-1,-2);content.addView(instruction,ip);
+        // Device code sits ABOVE the QR, large and high-contrast, so the QR can never cover it.
+        TextView code=text(sync.userCode(),television?40:30,Ui.ACCENT,true);code.setGravity(Gravity.CENTER);code.setLetterSpacing(.10f);code.setPadding(dp(18),dp(10),dp(18),dp(10));code.setBackground(Ui.inputSurface(activity));LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(-2,-2);cp.topMargin=dp(12);content.addView(code,cp);
         android.widget.ImageView qr=new android.widget.ImageView(activity);qr.setAdjustViewBounds(true);qr.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
+        int qp=television?dp(200):dp(240);
         try{
-            boolean[][] matrix=TraktQrCode.encode(sync.verificationUrl(),dp(240));int size=matrix.length;
+            boolean[][] matrix=TraktQrCode.encode(sync.verificationUrl(),qp);int size=matrix.length;
             int[] pixels=new int[size*size];for(int y=0;y<size;y++)for(int x=0;x<size;x++)pixels[y*size+x]=matrix[y][x]?Color.BLACK:Color.WHITE;
-            android.graphics.Bitmap bitmap=android.graphics.Bitmap.createBitmap(size,size,android.graphics.Bitmap.Config.ARGB_8888);bitmap.setPixels(pixels,0,size,0,0,size,size);qr.setImageBitmap(bitmap);content.addView(qr,new LinearLayout.LayoutParams(dp(240),dp(240)));
+            android.graphics.Bitmap bitmap=android.graphics.Bitmap.createBitmap(size,size,android.graphics.Bitmap.Config.ARGB_8888);bitmap.setPixels(pixels,0,size,0,0,size,size);qr.setImageBitmap(bitmap);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(qp,qp);lp.topMargin=dp(12);content.addView(qr,lp);
         }catch(Exception ignored){TextView fallback=text("请手动打开授权页面",14,Ui.TEXT_DIM,false);content.addView(fallback);}
-        TextView instruction=text("用手机扫描二维码，在 Trakt 页面输入设备码",13,Ui.TEXT_DIM,false);instruction.setGravity(Gravity.CENTER);LinearLayout.LayoutParams ip=new LinearLayout.LayoutParams(-1,-2);ip.topMargin=dp(12);content.addView(instruction,ip);
-        TextView code=text(sync.userCode(),television?26:22,Ui.TEXT,true);code.setGravity(Gravity.CENTER);LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(-1,-2);cp.topMargin=dp(8);content.addView(code,cp);
-        TextView copied=text("设备码已复制 · 授权完成后本机自动连接",12,Ui.TEXT_MUTE,false);copied.setGravity(Gravity.CENTER);LinearLayout.LayoutParams mp=new LinearLayout.LayoutParams(-1,-2);mp.topMargin=dp(6);content.addView(copied,mp);
+        TextView foot=text("授权完成后本机自动连接",12,Ui.TEXT_MUTE,false);foot.setGravity(Gravity.CENTER);LinearLayout.LayoutParams mp=new LinearLayout.LayoutParams(-1,-2);mp.topMargin=dp(8);content.addView(foot,mp);
         traktDialog=new android.app.AlertDialog.Builder(activity,Ui.alertTheme(activity)).setTitle("Trakt 手机扫码授权").setView(content)
             .setPositiveButton("重新打开授权页面",(d,which)->{try{activity.startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW,android.net.Uri.parse(sync.verificationUrl())).addCategory(android.content.Intent.CATEGORY_BROWSABLE));}catch(Exception ignored){}})
             .setNegativeButton("取消授权",(d,which)->sync.cancelAuthorization()).create();

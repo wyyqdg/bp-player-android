@@ -43,9 +43,12 @@ final class WatchViews {
             if(!ref.tag.isEmpty()) ImgLoader.load(EmbyApi.imageUrl(server,ref.id,ref.type,ref.tag,480),headers,Ui.dp(c,116),image);
         } else { image.setImageDrawable(null); /* no fabricated artwork */ image.setContentDescription("Trakt 元数据，无本地封面"); }
         LinearLayout info=column(c); LinearLayout.LayoutParams ilp=new LinearLayout.LayoutParams(0,-2,1); if(remoteArt==null)ilp.leftMargin=Ui.dp(c,12); row.addView(info,ilp);
-        TextView name=text(c,title,14,Ui.TEXT); name.setTypeface(null,1); name.setMaxLines(2); name.setEllipsize(android.text.TextUtils.TruncateAt.END); info.addView(name);
-        TextView meta=text(c,subtitle,11.5f,Ui.TEXT_DIM); meta.setMaxLines(2); add(info,meta);
-        TextView origin=text(c,source,10.5f,Ui.TEXT_MUTE); origin.setSingleLine(true); origin.setEllipsize(android.text.TextUtils.TruncateAt.END); add(info,origin);
+        // Ten-foot browsing reads the same card from three metres away: scale the metadata up
+        // instead of inheriting the phone-sized 14/11.5/10.5sp text.
+        boolean tv = TvUi.isTv(c);
+        TextView name=text(c,title,tv?19:14,Ui.TEXT); name.setTypeface(null,1); name.setMaxLines(2); name.setEllipsize(android.text.TextUtils.TruncateAt.END); info.addView(name);
+        TextView meta=text(c,subtitle,tv?15:11.5f,Ui.TEXT_DIM); meta.setMaxLines(2); add(info,meta);
+        TextView origin=text(c,source,tv?14:10.5f,Ui.TEXT_MUTE); origin.setSingleLine(true); origin.setEllipsize(android.text.TextUtils.TruncateAt.END); add(info,origin);
         if(progress>0) { ProgressBar bar=new ProgressBar(c,null,android.R.attr.progressBarStyleHorizontal); bar.setMax(1000); bar.setProgress((int)(Math.min(1,progress)*1000)); bar.setProgressTintList(android.content.res.ColorStateList.valueOf(Ui.ACCENT)); LinearLayout.LayoutParams bp=new LinearLayout.LayoutParams(-1,Ui.dp(c,3)); bp.topMargin=Ui.dp(c,7); info.addView(bar,bp); }
         panel.addView(row,new FrameLayout.LayoutParams(-1,-2)); panel.setFocusable(true); panel.setClickable(true);
         panel.setContentDescription(title+"，"+subtitle+"，"+source+"，长按管理追更"); panel.setOnClickListener(v->click.run()); panel.setOnLongClickListener(hold); return panel;

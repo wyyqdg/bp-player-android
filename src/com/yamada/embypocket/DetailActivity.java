@@ -549,6 +549,9 @@ public class DetailActivity extends TvActivity {
         buildPlayHead(content,name,tv);
         buildActionRow(content,tv);
         if(tv) buildPreselectCard(content);
+        // Only one render path called this before, so pages built through the other path had no
+        // 播放->收藏 link at all and the capsule row was unreachable from a remote.
+        linkTvDetailFocus();
         updateToggles();updatePlayLabel();
     }
 
@@ -582,13 +585,15 @@ public class DetailActivity extends TvActivity {
             if(item==null)return;
             boolean on=new TrackingStore(this).toggle(server.id,item);
             if(followLabel!=null)followLabel.setText(on?"已追更":"追更");
+            if(followAction!=null)followAction.setContentDescription(on?"已追更":"追更");
             if(followGlyph!=null)followGlyph.setImageDrawable(new DetailIcons(on?DetailIcons.BELL_FILL:DetailIcons.BELL,on?Ui.ACCENT:Ui.TEXT));
             toast(on?"已加入追更":"已取消追更");
         });
         followGlyph=shortcutGlyph(followAction);followLabel=(TextView)followAction.getChildAt(1);
-        for(LinearLayout action:new LinearLayout[]{favAction,followAction,watchedAction,audioAction})
-            actions.addView(action,new LinearLayout.LayoutParams(0,-2,1));
+        LinearLayout[] strip=new LinearLayout[]{favAction,followAction,watchedAction,audioAction};
+        for(LinearLayout action:strip) actions.addView(action,new LinearLayout.LayoutParams(0,-2,1));
         content.addView(actions,marginTop(tv?16:14));
+
     }
 
     // ------------------------------------------------ 播放前预选（版本 / 音轨）
@@ -1039,7 +1044,11 @@ public class DetailActivity extends TvActivity {
             cell.addView(name,nameLp);
             paintTvAction(cell,name,false);
             cell.setOnFocusChangeListener((v,focused)->paintTvAction(cell,name,focused));
-            cell.setOnClickListener(v->click.run());cell.setFocusable(true);UiStyle.protect(cell);
+            cell.setOnClickListener(v->click.run());cell.setFocusable(true);
+            // Icon-only capsules must still announce themselves: without a description a remote
+            // reader (and any accessibility dump) sees a nameless target.
+            cell.setContentDescription(label);
+            UiStyle.protect(cell);
             return cell;
         }
         LinearLayout cell=column();cell.setGravity(Gravity.CENTER_HORIZONTAL);cell.setPadding(dp(2),dp(4),dp(2),dp(4));
@@ -1047,7 +1056,7 @@ public class DetailActivity extends TvActivity {
         ImageView glyph=new ImageView(this);glyph.setImageDrawable(drawable);
         tile.addView(glyph,new FrameLayout.LayoutParams(dp(21),dp(21),Gravity.CENTER));cell.addView(tile,new LinearLayout.LayoutParams(dp(42),dp(42)));
         TextView name=text(label,11,false,"detail.caption");name.setGravity(Gravity.CENTER);name.setTextColor(Ui.TEXT);name.setMaxLines(2);cell.addView(name,marginTop(6));
-        cell.setOnClickListener(v->click.run());cell.setFocusable(true);UiStyle.protect(cell);
+        cell.setOnClickListener(v->click.run());cell.setFocusable(true);cell.setContentDescription(label);UiStyle.protect(cell);
         return cell;
     }
 
@@ -1410,13 +1419,14 @@ public class DetailActivity extends TvActivity {
             window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);window.setDimAmount(.32f);
         }
         dialog.show();
+        if(window!=null)TvUi.decorate(window.getDecorView());
         if(window!=null){
             int screen=stage.getHeight()>0?stage.getHeight():getResources().getDisplayMetrics().heightPixels;
             int height=Math.min(Math.max(dp(164),screen-safeTop),Math.max(dp(270),Math.round(screen*.68f)));
             window.setLayout(-1,height);
             window.setNavigationBarColor(Ui.BG_ELEV);
         }
-        paintSortControls();renderResourceSheet(sortedResources(),resourceSummary(sortedResources()));updateSources();
+        paintSortControls();renderResourceSheet(sortedResources(),resourceSummary(sortedResources()));updateSources();focusFirstIn(sheetRows);
         for(Map.Entry<View,Float> entry:glassTargets.entrySet())frosted(entry.getKey(),entry.getValue());
     }
     private void paintSortControls() {
@@ -1456,6 +1466,24 @@ public class DetailActivity extends TvActivity {
         else for(int i=0;i<entries.size();i++){
             ResourceTile tile=resourceCard(entries.get(i),i,true);sheetCards.add(tile);sheetRows.addView(tile.view,marginTop(9));
         }
+        focusFirstIn(sheetRows);
+    }
+    /** Put the remote on the first reachable control of a freshly rebuilt column. */
+    private void focusFirstIn(ViewGroup parent){
+        if(parent==null)return;
+        for(int i=0;i<parent.getChildCount();i++){
+            View child=parent.getChildAt(i);
+            if(child.getVisibility()==View.VISIBLE&&child.isFocusable()){child.requestFocus();return;}
+            if(child instanceof ViewGroup){View nested=firstFocusable((ViewGroup)child);if(nested!=null){nested.requestFocus();return;}}
+        }
+    }
+    private static View firstFocusable(ViewGroup group){
+        for(int i=0;i<group.getChildCount();i++){
+            View child=group.getChildAt(i);
+            if(child.getVisibility()==View.VISIBLE&&child.isFocusable())return child;
+            if(child instanceof ViewGroup){View nested=firstFocusable((ViewGroup)child);if(nested!=null)return nested;}
+        }
+        return null;
     }
     private static JSONObject detailPayload(JSONObject response) {
         return response!=null&&response.optBoolean("ok",false)?response.optJSONObject("json"):null;
@@ -1535,8 +1563,14 @@ public class DetailActivity extends TvActivity {
         LinearLayout nav=row();TextView prev=text("上一张",14,true,"detail.body"),next=text("下一张",14,true,"detail.body");
         prev.setPadding(dp(14),dp(15),dp(14),dp(15));next.setPadding(dp(14),dp(15),dp(14),dp(15));prev.setGravity(Gravity.CENTER);next.setGravity(Gravity.CENTER);
         prev.setOnClickListener(v->{at[0]=(at[0]+images.size()-1)%images.size();paint.run();});next.setOnClickListener(v->{at[0]=(at[0]+1)%images.size();paint.run();});
-        UiStyle.materialButton(prev);UiStyle.materialButton(next);nav.addView(prev,new LinearLayout.LayoutParams(0,-2,1));nav.addView(next,new LinearLayout.LayoutParams(0,-2,1));box.addView(nav);paint.run();
-        glassDialog().setTitle("艺术图").setView(box).setPositiveButton("关闭",null).show();
+        UiStyle.materialButton(prev);UiStyle.materialButton(next);
+        // A remote cannot tap: both paging buttons are explicit D-pad focus targets with a ring.
+        View.OnFocusChangeListener ring=(v,has)->v.setForeground(has?Ui.roundStroke(Ui.alpha(Ui.ACCENT,.85f),dp(13),dp(2),Ui.ACCENT):null);
+        prev.setFocusable(true);next.setFocusable(true);prev.setOnFocusChangeListener(ring);next.setOnFocusChangeListener(ring);
+        nav.addView(prev,new LinearLayout.LayoutParams(0,-2,1));nav.addView(next,new LinearLayout.LayoutParams(0,-2,1));box.addView(nav);paint.run();
+        AlertDialog gallery=glassDialog().setTitle("艺术图").setView(box).setPositiveButton("关闭",null).show();
+        if(gallery.getWindow()!=null)TvUi.decorate(gallery.getWindow().getDecorView());
+        prev.requestFocus();
     }
     private void fillSimilar(JSONObject response) {
         similarSlot.removeAllViews();section(similarSlot,"类似作品","RELATED");
@@ -2073,7 +2107,10 @@ public class DetailActivity extends TvActivity {
         playedOn=ud!=null&&ud.optBoolean("Played");
         updateToggles();
     }
-    private void updateToggles(){if(favLabel==null)return;favLabel.setText(favOn?"已收藏":"收藏");favGlyph.setImageDrawable(new DetailIcons(favOn?DetailIcons.HEART_FILL:DetailIcons.HEART,favOn?Ui.ACCENT:Ui.TEXT));watchedLabel.setText(playedOn?"已观看":"标记观看");watchedGlyph.setImageDrawable(new DetailIcons(DetailIcons.CHECK,playedOn?Ui.ACCENT:Ui.TEXT));}
+    private void updateToggles(){if(favLabel==null)return;
+        if(favAction!=null)favAction.setContentDescription(favOn?"已收藏":"收藏");
+        if(watchedAction!=null)watchedAction.setContentDescription(playedOn?"已观看":"标记观看");
+        favLabel.setText(favOn?"已收藏":"收藏");favGlyph.setImageDrawable(new DetailIcons(favOn?DetailIcons.HEART_FILL:DetailIcons.HEART,favOn?Ui.ACCENT:Ui.TEXT));watchedLabel.setText(playedOn?"已观看":"标记观看");watchedGlyph.setImageDrawable(new DetailIcons(DetailIcons.CHECK,playedOn?Ui.ACCENT:Ui.TEXT));}
     private void loadImage(JSONObject image,ImageView into,int maxWidth,ImgLoader.Cb callback){
         final int token=loadToken;if(!active(token))return;
         if(image==null){if(callback!=null)callback.fail();return;}

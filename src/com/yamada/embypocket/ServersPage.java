@@ -293,7 +293,7 @@ final class ServersPage extends ScrollView {
     /** Password first, then the vault's own page; cancelling simply leaves this screen. */
     private void openVault(){
         if(vaultMode)return;
-        if(!Vault.hasPassword(ctx)){ askNewVaultPassword(); return; }
+        if(!Vault.hasPassword(ctx)){ askNewVaultPassword(null); return; }
         askVaultPassword();
     }
 
@@ -301,7 +301,7 @@ final class ServersPage extends ScrollView {
     private void toggleVault(){
         if(released)return;
         if(vaultMode){ vaultMode=false; Vault.lock(); render(); return; }
-        if(!Vault.hasPassword(ctx)){ askNewVaultPassword(); return; }
+        if(!Vault.hasPassword(ctx)){ askNewVaultPassword(null); return; }
         askVaultPassword();
     }
 
@@ -322,7 +322,7 @@ final class ServersPage extends ScrollView {
         return e;
     }
 
-    private void askNewVaultPassword(){
+    private void askNewVaultPassword(Server moveIn){
         final android.widget.EditText first=passwordField("设置秘密基地密码");
         final android.widget.EditText again=passwordField("再输一次");
         LinearLayout box=new LinearLayout(ctx);box.setOrientation(LinearLayout.VERTICAL);
@@ -343,6 +343,7 @@ final class ServersPage extends ScrollView {
             Vault.setPassword(ctx,a);
             Vault.unlock();
             if(sheet[0]!=null)sheet[0].dismiss();
+            if(moveIn!=null){Vault.moveToVault(ctx,moveIn);render();android.widget.Toast.makeText(ctx,"已移入秘密基地",android.widget.Toast.LENGTH_SHORT).show();}
             launchVault();
         });
         LinearLayout.LayoutParams bp=new LinearLayout.LayoutParams(-1,TvConfigUi.rowHeight(ctx,46,56));bp.topMargin=Ui.dp(ctx,16);
@@ -720,7 +721,7 @@ final class ServersPage extends ScrollView {
                 else if(idx==5)changePassword(server);
                 else if(idx==6){
                     if(server.vault){Vault.moveOutOfVault(ctx,server);render();}
-                    else{if(!Vault.hasPassword(ctx)){askNewVaultPassword();return;}Vault.moveToVault(ctx,server);render();android.widget.Toast.makeText(ctx,"已移入秘密基地",android.widget.Toast.LENGTH_SHORT).show();}
+                    else{if(!Vault.hasPassword(ctx)){askNewVaultPassword(server);return;}Vault.moveToVault(ctx,server);render();android.widget.Toast.makeText(ctx,"已移入秘密基地",android.widget.Toast.LENGTH_SHORT).show();}
                 } else confirmDelete(server);
             });
             UiStyle.protect(item);
@@ -835,7 +836,7 @@ final class ServersPage extends ScrollView {
             final EditText first=old;
             first.post(()->{if(dlg.isShowing())first.requestFocus();});
         }
-        save.setOnClickListener(v->{String a=old.getText().toString(),b=next.getText().toString();if(b.isEmpty()||!b.equals(again.getText().toString())){again.setError("请输入相同的非空新密码");return;}if(!EmbyApi.base(server).startsWith("https://")){old.setError("请先切换 HTTPS 线路再修改密码");return;}v.setEnabled(false);new Thread(()->{int code=-1;java.net.HttpURLConnection con=null;try{con=(java.net.HttpURLConnection)new java.net.URL(EmbyApi.url(server,"Users/"+EmbyApi.enc(server.userId)+"/Password",null)).openConnection();con.setInstanceFollowRedirects(false);con.setRequestMethod("POST");con.setConnectTimeout(12000);con.setReadTimeout(15000);con.setDoOutput(true);for(java.util.Map.Entry<String,String> h:EmbyApi.headers(server,true).entrySet())con.setRequestProperty(h.getKey(),h.getValue());con.setRequestProperty("Content-Type","application/json");byte[] bytes=new JSONObject().put("CurrentPw",a).put("NewPw",b).toString().getBytes("UTF-8");try(java.io.OutputStream os=con.getOutputStream()){os.write(bytes);}code=con.getResponseCode();}catch(Exception ignored){}finally{if(con!=null)con.disconnect();}final int status=code;new android.os.Handler(android.os.Looper.getMainLooper()).post(()->{if(status>=200&&status<300){Server now=store.server(server.id);if(now!=null&&now.userId.equals(server.userId)&&now.passwordStored){now.password=b;store.putServer(now);}if(dlg.isShowing())dlg.dismiss();android.widget.Toast.makeText(ctx,"密码已修改",0).show();}else if(dlg.isShowing()){v.setEnabled(true);old.setError(status==401||status==403?"请检查当前密码或账号权限":"修改未获确认，请检查服务器连接");}});},"server-password").start();});
+        save.setOnClickListener(v->{String a=old.getText().toString(),b=next.getText().toString();if(a.isEmpty()){old.setError("请输入当前密码");return;}if(b.isEmpty()||!b.equals(again.getText().toString())){again.setError("请输入相同的非空新密码");return;}if(!EmbyApi.base(server).startsWith("https://")){old.setError("请先切换 HTTPS 线路再修改密码");return;}v.setEnabled(false);new Thread(()->{int code=-1;java.net.HttpURLConnection con=null;try{con=(java.net.HttpURLConnection)new java.net.URL(EmbyApi.url(server,"Users/"+EmbyApi.enc(server.userId)+"/Password",null)).openConnection();con.setInstanceFollowRedirects(false);con.setRequestMethod("POST");con.setConnectTimeout(12000);con.setReadTimeout(15000);con.setDoOutput(true);for(java.util.Map.Entry<String,String> h:EmbyApi.headers(server,true).entrySet())con.setRequestProperty(h.getKey(),h.getValue());con.setRequestProperty("Content-Type","application/json");byte[] bytes=new JSONObject().put("CurrentPw",a).put("NewPw",b).toString().getBytes("UTF-8");try(java.io.OutputStream os=con.getOutputStream()){os.write(bytes);}code=con.getResponseCode();}catch(Exception ignored){}finally{if(con!=null)con.disconnect();}final int status=code;new android.os.Handler(android.os.Looper.getMainLooper()).post(()->{if(status>=200&&status<300){Server now=store.server(server.id);if(now!=null&&now.userId.equals(server.userId)&&now.passwordStored){now.password=b;store.putServer(now);}if(dlg.isShowing())dlg.dismiss();android.widget.Toast.makeText(ctx,"密码已修改",0).show();}else if(dlg.isShowing()){v.setEnabled(true);old.setError(status==401||status==403?"请检查当前密码或账号权限":"修改未获确认，请检查服务器连接");}});},"server-password").start();});
     }
     private void confirmDelete(final Server server){
         LinearLayout box=new LinearLayout(ctx);box.setOrientation(LinearLayout.VERTICAL);
@@ -946,39 +947,6 @@ final class ServersPage extends ScrollView {
 
     // ------------------------------------------------------------- sheet
 
-    /**
-     * 剪贴板识别出的其余地址自动写入备用线路。
-     * 主线路 / 已有线路出现过的同源地址直接跳过，避免重复。
-     */
-    private void applyExtraLines(Server target, java.util.List<String> extra) {
-        if (target == null || extra == null || extra.isEmpty()) return;
-        if (target.lines == null) target.lines = new java.util.ArrayList<>();
-        java.util.Set<String> seen = new java.util.HashSet<>();
-        try {
-            seen.add(ServerAddress.parse(target.url, true).origin().toLowerCase(java.util.Locale.ROOT));
-        } catch (IllegalArgumentException ignored) {}
-        for (Server.Line line : target.lines) {
-            if (line == null || line.url == null) continue;
-            try {
-                seen.add(ServerAddress.parse(line.url, true).origin().toLowerCase(java.util.Locale.ROOT));
-            } catch (IllegalArgumentException ignored) {}
-        }
-        for (String raw : extra) {
-            try {
-                ServerAddress.Address a = ServerAddress.parse(raw, true);
-                if (!seen.add(a.origin().toLowerCase(java.util.Locale.ROOT))) continue;
-                Server.Line line = new Server.Line();
-                line.id = UUID.randomUUID().toString().replace("-", "");
-                line.name = "备用线路 " + (target.lines.size() + 1);
-                line.url = a.origin();
-                line.path = a.path;
-                line.reverseProxy = false;
-                line.latencyMs = -1;
-                target.lines.add(line);
-            } catch (IllegalArgumentException ignored) {}
-        }
-    }
-
     private void editSheet(final Server existing) {
         if(editorOverlay!=null)close(editorOverlay);
         final FrameLayout overlay=new FrameLayout(ctx);editorOverlay=overlay;
@@ -1004,9 +972,6 @@ final class ServersPage extends ScrollView {
         TextView title=new TextView(ctx);title.setText(existing==null?"添加服务器":"编辑服务器");
         title.setTextColor(Ui.TEXT);title.setTextSize(TvConfigUi.textSize(ctx,24,30));title.setTypeface(UiStyle.typeface(ctx,true));
         LinearLayout.LayoutParams titleLp=new LinearLayout.LayoutParams(0,-2,1);heading.addView(title,titleLp);
-        Glass.Panel paste=chromeButton(3,"从剪贴板识别服务器地址");
-        int pasteSize=TvConfigUi.rowHeight(ctx,46,56);
-        heading.addView(paste,new LinearLayout.LayoutParams(pasteSize,pasteSize));
         page.addView(heading,new LinearLayout.LayoutParams(-1,-2));
         LinearLayout fields=editorSection(page,"连接");
         final EditText fName=field(fields,"名称（可选）",existing==null?"":existing.name,false);
@@ -1026,8 +991,6 @@ final class ServersPage extends ScrollView {
             }else fUrl.setText(existing.url);
             if(existing.path.isEmpty()&&parsed.path.isEmpty())fPath.setText("");
         }catch(Exception ignored){}
-        final java.util.List<String> extraLines = new java.util.ArrayList<>();
-        final android.widget.Switch[] revealRef = new android.widget.Switch[1];
         LinearLayout account=editorSection(page,"账号");
         final EditText fUser=field(account,"用户名",existing==null?"":existing.username,false);
         final boolean hadPassword=existing!=null&&existing.passwordStored;
@@ -1042,45 +1005,9 @@ final class ServersPage extends ScrollView {
             account.addView(savedHint,new LinearLayout.LayoutParams(-1,-2));
         }
         final android.widget.Switch reveal=editorSwitch(account,"显示密码",false);
-        revealRef[0]=reveal;
         reveal.setOnCheckedChangeListener((button,checked)->{
             int at=fPass.getSelectionStart();fPass.setTransformationMethod(checked?null:android.text.method.PasswordTransformationMethod.getInstance());
             fPass.setSelection(Math.max(0,Math.min(at,fPass.length())));
-        });
-        // 右上角「粘贴」：从任意分享文本里识别 服务器 / 端口 / 账号 / 密码；
-        // 无标签时按「先账号、后密码」；多余地址自动写入备用线路。
-        paste.setOnClickListener(v->{
-            android.content.ClipboardManager clipboard=(android.content.ClipboardManager)ctx.getSystemService(Context.CLIPBOARD_SERVICE);
-            if(clipboard==null||!clipboard.hasPrimaryClip()||clipboard.getPrimaryClip().getItemCount()==0){
-                android.widget.Toast.makeText(ctx,"剪贴板是空的",android.widget.Toast.LENGTH_SHORT).show();return;
-            }
-            CharSequence value=clipboard.getPrimaryClip().getItemAt(0).coerceToText(ctx);
-            if(value==null)return;
-            ServerClip clip=ServerClip.parse(value.toString());
-            if(!clip.reached()){
-                fUrl.setError("剪贴板里没有识别到服务器地址或账号");
-                android.widget.Toast.makeText(ctx,"没有识别到可用信息",android.widget.Toast.LENGTH_SHORT).show();
-                return;
-            }
-            if(!clip.urls.isEmpty()){
-                try{
-                    ServerAddress.Address first=ServerAddress.parse(clip.urls.get(0),true);
-                    fUrl.setText(first.origin());
-                    fPort.setText(first.port>=0?String.valueOf(first.port):"");
-                    fPath.setText(first.path==null?"":first.path.replaceFirst("^/",""));
-                }catch(Exception ignored){}
-                extraLines.clear();
-                for(int i=1;i<clip.urls.size()&&i<=8;i++) extraLines.add(clip.urls.get(i));
-            }
-            if(!clip.username.isEmpty()) fUser.setText(clip.username);
-            if(!clip.password.isEmpty()){fPass.setText(clip.password);if(revealRef[0]!=null)revealRef[0].setChecked(true);}
-            if(!clip.name.isEmpty()&&fName.getText().toString().trim().isEmpty()) fName.setText(clip.name);
-            StringBuilder msg=new StringBuilder("已识别");
-            if(!clip.urls.isEmpty()) msg.append(" · ").append(clip.urls.size()).append(" 条地址");
-            if(!clip.username.isEmpty()) msg.append(" · 账号 ").append(clip.username);
-            if(!clip.password.isEmpty()) msg.append(" · 密码已填入");
-            if(!extraLines.isEmpty()) msg.append(" · ").append(extraLines.size()).append(" 条存入备用线路");
-            android.widget.Toast.makeText(ctx,msg.toString(),android.widget.Toast.LENGTH_LONG).show();
         });
         LinearLayout misc=editorSection(page,"偏好");
         final EditText notes=field(misc,"备注（可选）",existing==null?"":existing.notes,false);
@@ -1144,7 +1071,6 @@ final class ServersPage extends ScrollView {
                         status.setVisibility(View.VISIBLE);return;
                     }
                     if(live!=null){target.lines=live.lines;target.activeLineId=live.activeLineId;target.movieCount=live.movieCount;target.seriesCount=live.seriesCount;}
-                    applyExtraLines(target,extraLines);
                     if(target.id==null||target.id.isEmpty())target.id=UUID.randomUUID().toString().replace("-","");
                     target.name=resolved;store.putServer(target);
                     try{store.mergeSettings(new JSONObject().put("last_server_id",target.id));}catch(Exception ignored){}
@@ -1179,7 +1105,6 @@ final class ServersPage extends ScrollView {
             String displayName=fName.getText().toString().trim();
             if(!displayName.isEmpty())target.name=displayName;
             if(target.id==null||target.id.isEmpty())target.id=UUID.randomUUID().toString().replace("-","");
-            applyExtraLines(target,extraLines);
             store.putServer(target);
             close(overlay);render();if(done!=null)done.onChanged();
             android.widget.Toast.makeText(ctx,"已保存到本机，尚未登录",0).show();
@@ -1226,7 +1151,6 @@ final class ServersPage extends ScrollView {
             if(kind==0){path.moveTo(12,5);path.lineTo(12,19);path.moveTo(5,12);path.lineTo(19,12);}
             else if(kind==1){path.addArc(4,4,20,20,40,280);path.moveTo(19,4);path.lineTo(19,9);path.lineTo(14,9);}
             else if(kind==2){path.moveTo(15,5);path.lineTo(8,12);path.lineTo(15,19);}
-            else {path.addRoundRect(6,5,20,21,2,2,android.graphics.Path.Direction.CW);path.moveTo(15,5);path.lineTo(15,3);path.lineTo(3,3);path.lineTo(3,17);}
         }
         public void draw(Canvas canvas){int save=canvas.save();canvas.translate(getBounds().left,getBounds().top);canvas.scale(getBounds().width()/24f,getBounds().height()/24f);canvas.drawPath(path,paint);canvas.restoreToCount(save);}
         public void setAlpha(int a){paint.setAlpha(a);invalidateSelf();}

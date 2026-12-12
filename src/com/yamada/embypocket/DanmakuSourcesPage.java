@@ -194,8 +194,10 @@ public final class DanmakuSourcesPage extends FrameLayout {
             del.setTag("danmaku.del."+key);
             del.setOnClickListener(v->{
                 List<DanmakuSources.Source> cur=DanmakuSources.list(activity);
-                if(index>=0&&index<cur.size()){
-                    cur.remove(index);
+                // Match by URL, not the render index: a phone sync can shift indices before this tap.
+                int at=-1;for(int j=0;j<cur.size();j++){String u=cur.get(j).url==null?"":cur.get(j).url;if(u.equals(key)){at=j;break;}}
+                if(at>=0){
+                    cur.remove(at);
                     try{
                         // Same atomic path clears the active pin when the removed source was pinned.
                         if(!DanmakuSources.replaceChecked(activity,cur,DanmakuPrefs.enabled(activity)))return;
