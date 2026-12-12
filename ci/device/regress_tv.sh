@@ -5,14 +5,14 @@
 # and the package installed. Uses ONLY remote keys and uiautomator bounds — no touch.
 #
 # Usage:
-#   ADB=adb SERIAL=emulator-5554 PACKAGE=com.example.tv ./regress_tv.sh [output_dir]
+#   ADB=adb SERIAL=<device-serial> PACKAGE=com.example.tv ./regress_tv.sh [output_dir]
 #
 # Writes steps.tsv plus one dump per step into the output directory.
 set -u
 
 ADB="${ADB:-adb}"
 SERIAL="${SERIAL:-}"
-PKG="${PACKAGE:-com.YellowGoose.BaiPiao.tv}"
+PKG="${PACKAGE:-com.example.tv}"
 OUT="${1:-./regress-out}"
 mkdir -p "$OUT"
 LOG="$OUT/steps.tsv"
@@ -45,7 +45,7 @@ mark launch "首页"
 adbs shell input tap 782 112; sleep 2.5; mark home "媒体库"
 adbs shell input tap 917 112; sleep 2.5; mark watch "继续观看"
 adbs shell input tap 1048 112; sleep 2.5; mark search "搜索电影"
-adbs shell input tap 1181 112; sleep 2.5; mark server "OkEmby"
+adbs shell input tap 1181 112; sleep 2.5; mark server "${SERVER_LABEL:-在线就绪}"
 adbs shell input tap 1340 112; sleep 2.5; mark settings "主题"
 
 # home -> library grid

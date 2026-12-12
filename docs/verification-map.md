@@ -99,4 +99,4 @@ for f in ci/tests/*_host.py; do $PY -X utf8 -B "$f"; done
 - Release: `app-tv-release.apk` 29,760,345 bytes · SHA-256 `3f6ec2cb11dcabce4ca0024254c026bc5209479eafc05a99464d0a2b92d35fd5` · apksigner v1/v2=true · 1 signer · zipalign 4-byte OK
 - 索引 bp-player-tv：6753 节点 / 38603 边 / 243 文件
 - 正式包：versionCode 357 · 2.71.13-uadevice-tv-ui1 · 首装 2026-12-06 13:08:04 · 末更 2026-12-07 23:29:43（未改动）
-- 隔离包 focuscheck：已卸载；设备分辨率/密度已还原 1920x1080 / 280
+- 隔离 debug 包：已卸载；设备分辨率/密度已还原 1920x1080 / 280

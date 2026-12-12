@@ -1,7 +1,7 @@
 # BP PLAYER TV · 独立端到端回归报告（round 100）
 
-- 设备：emulator-5554 · Android 9 / 1920×1080 / density 280
-- 包：隔离 `com.YellowGoose.BaiPiao.tv.focuscheck`（debug，release 签名）
+- 设备：一台 1920×1080 / density 280 的 Android 9 TV 设备（序列号略）
+- 包：隔离 debug 包（`applicationIdSuffix` 独立，release 签名）
 - 方式：**仅 adb 遥控键/坐标**（不使用真机点击），每步 `uiautomator dump` 或截图取证
 - 脚本：`ci/regress_round100.sh`（可重跑）
 - 产物：`shots/audit/.tmp-regress2/`（`steps.tsv`、`dump_*.xml`、`txt_*.txt`、`menu_shot.png`）
@@ -14,7 +14,7 @@
 | 2 | 顶栏「首页」 | PASS | dump 含「媒体库」 |
 | 3 | 顶栏「观看」 | PASS | dump 含「继续观看」 |
 | 4 | 顶栏「搜索」 | PASS | dump 含「搜索电影」 |
-| 5 | 顶栏「服务器」 | PASS | dump 含「OkEmby」 |
+| 5 | 顶栏「服务器」 | PASS | dump 含服务器名称 |
 | 6 | 顶栏「设置」 | PASS | dump 含「主题」 |
 | 7 | 首页分类 → 媒体库页 | PASS | `mResumedActivity=LibraryActivity` |
 | 8 | 返回主界面 | PASS | `MainActivity` |
