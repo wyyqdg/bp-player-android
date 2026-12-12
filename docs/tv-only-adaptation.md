@@ -57,6 +57,6 @@
 - 设备验证只用 **D-pad / 确认 / 返回 / MENU / INFO / 媒体键**，不使用点击与触摸手势
 - 证据分三层标注：**设备实测** / **静态合同** / **未覆盖**
 - host 合同位于 `ci/tests/*_host.py`，需要 JDK 的脚本加 `--jdk <path>`
-- 端到端回归脚本：`ci/regress_round100.sh`
+- 端到端回归脚本：`ci/device/regress_tv.sh`；线路检查：`ci/device/lines_verify.py`（用法见 `ci/device/README.md`）
 
 详见 `docs/verification-map.md`。
