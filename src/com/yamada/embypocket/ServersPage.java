@@ -1,7 +1,6 @@
 package com.yamada.embypocket;
 
 import android.content.Context;
-import android.app.AlertDialog;
 import android.widget.ImageView;
 import android.content.res.ColorStateList;
 import android.graphics.Canvas;
@@ -273,38 +272,12 @@ final class ServersPage extends ScrollView {
         });
     }
 
-    private android.widget.PopupWindow listMenu;
-
-    private void dismissListMenu(){
-        if(listMenu!=null){ listMenu.dismiss(); listMenu=null; }
-    }
-
-    private TextView menuRow(String label,boolean active){
-        TextView t=new TextView(ctx);
-        t.setText(label);
-        t.setTextSize(15);
-        t.setTextColor(active?Ui.ACCENT:Ui.TEXT);
-        t.setSingleLine(true);
-        t.setEllipsize(TextUtils.TruncateAt.END);
-        t.setPadding(Ui.dp(ctx,12),Ui.dp(ctx,12),Ui.dp(ctx,12),Ui.dp(ctx,12));
-        return t;
-    }
-
     /** Password first, then the vault's own page; cancelling simply leaves this screen. */
     private void openVault(){
         if(vaultMode)return;
         if(!Vault.hasPassword(ctx)){ askNewVaultPassword(null); return; }
         askVaultPassword();
     }
-
-    /** Switches between the normal list and the vault, gating the vault behind its password. */
-    private void toggleVault(){
-        if(released)return;
-        if(vaultMode){ vaultMode=false; Vault.lock(); render(); return; }
-        if(!Vault.hasPassword(ctx)){ askNewVaultPassword(null); return; }
-        askVaultPassword();
-    }
-
 
     /** Password field with explicit colours: the dialog is light, defaults wash out. */
     private android.widget.EditText passwordField(String hint){
@@ -729,21 +702,6 @@ final class ServersPage extends ScrollView {
         }
         sheetRef[0]=GlassSheet.showCustomRows(ctx,ServerLabels.displayName(server),server.url,actionRows);
     }
-    private void addMenuAction(LinearLayout parent,String title,int glyph,int color,Runnable action){
-        LinearLayout row=new LinearLayout(ctx);row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(Ui.dp(ctx,12),Ui.dp(ctx,8),Ui.dp(ctx,12),Ui.dp(ctx,8));row.setMinimumHeight(TvConfigUi.rowHeight(ctx,44,56));
-        row.addView(new MenuGlyph(ctx,glyph,color),new LinearLayout.LayoutParams(Ui.dp(ctx,20),Ui.dp(ctx,20)));
-        TextView label=new TextView(ctx);label.setText(title);label.setTextColor(color);label.setTextSize(TvConfigUi.textSize(ctx,14,18));
-        label.setTypeface(UiStyle.typeface(ctx,false));label.setIncludeFontPadding(false);label.setMaxLines(2);
-        LinearLayout.LayoutParams text=new LinearLayout.LayoutParams(0,-2,1f);text.leftMargin=Ui.dp(ctx,12);row.addView(label,text);
-        row.setBackground(new RippleDrawable(ColorStateList.valueOf(Ui.alpha(Ui.TEXT,.12f)),null,Ui.round(Color.WHITE,0)));
-        row.setFocusable(true);row.setContentDescription(title);row.setOnClickListener(v->{dismissMenu();if(!released)action.run();});
-        parent.addView(row,new LinearLayout.LayoutParams(-1,-2));
-    }
-    private void addMenuDivider(LinearLayout parent){
-        View divider=new View(ctx);divider.setBackgroundColor(Ui.alpha(Ui.TEXT,.1f));
-        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,Math.max(1,Ui.dp(ctx,.5f)));lp.leftMargin=lp.rightMargin=Ui.dp(ctx,14);parent.addView(divider,lp);
-    }
     /** All positions are screen coordinates converted once into overlay coordinates. */
     private void positionMenu(){
         FrameLayout overlay=menuOverlay;Glass.Panel panel=menuPanel;View anchor=menuAnchor;
@@ -794,29 +752,6 @@ final class ServersPage extends ScrollView {
         if(editorOverlay!=null)close(editorOverlay);
         if(released)return;released=true;dismissMenu();for(Glass.Panel panel:serverPanels)panel.setBackdrop(null);
         serverPanels.clear();panelIds.clear();panelLabels.clear();panelIcons.clear();cards.clear();
-    }
-    /** Small theme-aware vector glyphs, with no bitmap or platform menu dependency. */
-    private static final class MenuGlyph extends View{
-        private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);private final int kind,color;
-        MenuGlyph(Context context,int kind,int color){super(context);this.kind=kind;this.color=color;setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);}
-        @Override protected void onDraw(Canvas canvas){
-            super.onDraw(canvas);int save=canvas.save();canvas.scale(getWidth()/24f,getHeight()/24f);
-            paint.setColor(color);paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(1.7f);paint.setStrokeCap(Paint.Cap.ROUND);paint.setStrokeJoin(Paint.Join.ROUND);
-            if(kind==0){
-                android.graphics.Path pencil=new android.graphics.Path();pencil.moveTo(5,15);pencil.lineTo(15,5);pencil.lineTo(19,9);pencil.lineTo(9,19);pencil.lineTo(4,20);pencil.close();canvas.drawPath(pencil,paint);
-                canvas.drawLine(12.5f,7.5f,16.5f,11.5f,paint);
-            }else if(kind==1){
-                canvas.drawArc(4,4,20,20,40,280,false,paint);canvas.drawLine(19,4,19,9,paint);canvas.drawLine(19,9,14,9,paint);
-            }else if(kind==3){
-                // 分叉：一条主线拐出两条支线，正好是「一个服务器多条入口」。
-                canvas.drawLine(6,20,6,11,paint);canvas.drawLine(6,11,18,5,paint);canvas.drawLine(6,11,18,17,paint);
-                canvas.drawCircle(18,5,2.2f,paint);canvas.drawCircle(18,17,2.2f,paint);canvas.drawCircle(6,20,1.6f,paint);
-            }else{
-                canvas.drawLine(4,6,20,6,paint);canvas.drawLine(9,3,15,3,paint);canvas.drawLine(6,7,7.5f,21,paint);canvas.drawLine(18,7,16.5f,21,paint);
-                canvas.drawLine(7.5f,21,16.5f,21,paint);canvas.drawLine(10,10,10.5f,17,paint);canvas.drawLine(14,10,13.5f,17,paint);
-            }
-            canvas.restoreToCount(save);
-        }
     }
     private void changePassword(Server server){
         if(!server.signedIn()||server.userId.isEmpty()){android.widget.Toast.makeText(ctx,"请先登录这个服务器",0).show();return;}
@@ -1182,12 +1117,6 @@ final class ServersPage extends ScrollView {
         toggle.setThumbTintList(ColorStateList.valueOf(Ui.TEXT));
         toggle.setTrackTintList(new ColorStateList(new int[][]{new int[]{android.R.attr.state_checked},new int[]{}},new int[]{Ui.ACCENT,Ui.LINE}));
         parent.addView(toggle,new LinearLayout.LayoutParams(-1,-2));return toggle;
-    }
-
-    private LinearLayout.LayoutParams weight(float w, float leftMarginDp) {
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, w);
-        if (leftMarginDp > 0) lp.leftMargin = Ui.dp(ctx, leftMarginDp);
-        return lp;
     }
 
     private EditText field(LinearLayout parent, String hint, String value, boolean password) {

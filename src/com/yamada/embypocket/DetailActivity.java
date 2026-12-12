@@ -1081,48 +1081,6 @@ public class DetailActivity extends TvActivity {
     private RippleDrawable detailRipple(int base,int ink,int radius){
         return new RippleDrawable(ColorStateList.valueOf(Ui.alpha(ink,.15f)),Ui.round(base,dp(radius)),null);
     }
-    /** Dark glass plus the white film, fading in between two stops of the view's height. */
-    private android.graphics.drawable.Drawable frostStack(float from,float to){
-        return new android.graphics.drawable.LayerDrawable(new android.graphics.drawable.Drawable[]{
-                new FadeDrawable(sheetScrim(),from,to),new FadeDrawable(sheetTone(),from,to)});
-    }
-    /** The same pair at full strength - used where the surface continues past the artwork. */
-    private android.graphics.drawable.Drawable frostSolid(){
-        return new android.graphics.drawable.LayerDrawable(new android.graphics.drawable.Drawable[]{
-                new android.graphics.drawable.ColorDrawable(Ui.alpha(Ui.BG,.72f)),
-                new android.graphics.drawable.ColorDrawable(sheetTone())});
-    }
-    /** Linear fade from clear to a colour, with movable stops (GradientDrawable cannot do this). */
-    private static final class FadeDrawable extends android.graphics.drawable.Drawable {
-        private final android.graphics.Paint paint=new android.graphics.Paint();
-        private final android.graphics.Rect bounds=new android.graphics.Rect();
-        private final int color;
-        private float from,to;
-
-        FadeDrawable(int color,float from,float to){this.color=color;this.from=from;this.to=to;}
-
-        void setStops(float from,float to){
-            this.from=from;this.to=to;bounds.setEmpty();invalidateSelf();
-        }
-        public void draw(android.graphics.Canvas canvas){
-            android.graphics.Rect now=getBounds();
-            if(!bounds.equals(now)){
-                bounds.set(now);
-                int clear=color&0x00FFFFFF;
-                paint.setShader(new android.graphics.LinearGradient(0,bounds.top,
-                        0,bounds.top+Math.max(1,bounds.height()),
-                        new int[]{clear,clear,color,color},
-                        new float[]{0f,Math.max(0f,from),Math.max(0f,to),1f},
-                        android.graphics.Shader.TileMode.CLAMP));
-            }
-            if(bounds.width()<=0||bounds.height()<=0)return;
-            canvas.drawRect(bounds,paint);
-        }
-        public void setAlpha(int alpha){}
-        public void setColorFilter(android.graphics.ColorFilter filter){paint.setColorFilter(filter);}
-        public int getOpacity(){return android.graphics.PixelFormat.TRANSLUCENT;}
-    }
-
     /** Frost under a ripple: near-solid dark glass first, a thin white film on top. */
     private RippleDrawable frostRipple(int ink,int radius){
         android.graphics.drawable.LayerDrawable layers=new android.graphics.drawable.LayerDrawable(new android.graphics.drawable.Drawable[]{

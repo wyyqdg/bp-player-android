@@ -92,7 +92,6 @@ public final class PreloadNext {
 
     private static int clampPercent(int v) { return Math.min(100, Math.max(50, v)); }
 
-    private static boolean legacyEnabled(Context c) { return prefs(c).getBoolean("preload_next", true); }
     public static void setEnabled(Context c, boolean on) { prefs(c).edit().putBoolean("preload_next", on).apply(); }
 
     /** Percent of the runtime at which preloading starts, clamped to 80–100. */

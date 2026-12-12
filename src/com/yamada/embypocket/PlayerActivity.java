@@ -8,7 +8,6 @@ import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
-import android.media.AudioManager;
 import android.text.TextUtils;
 import android.os.Build;
 import android.os.Bundle;
@@ -17,7 +16,6 @@ import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
 import android.view.KeyEvent;
-import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
@@ -693,7 +691,6 @@ public class PlayerActivity extends TvActivity implements PlaybackBackend.Listen
     private View hudBox, hudBarFill;
     private boolean wasPip;
 
-    private ChapterBar chapterBar;
     private android.widget.ImageView nextChip;
     /** True once the next episode's head is actually sitting in the disk cache. */
     private boolean preloadReady;
@@ -1820,19 +1817,6 @@ public class PlayerActivity extends TvActivity implements PlaybackBackend.Listen
                 Color.WHITE, 1.8f,Math.max(16,Math.round(26*osdScale))));
     }
 
-    private TextView iconText(String t) {
-        TextView v = new TextView(this);
-        v.setText(t);
-        v.setTextColor(Color.WHITE);
-        v.setTextSize(13);
-        v.setGravity(Gravity.CENTER);
-        v.setClickable(true);
-        v.setFocusable(true);
-        UiStyle.role(v, "player.glyph");
-        v.setBackgroundResource(android.R.drawable.list_selector_background);
-        return v;
-    }
-
     private String coreLabel() {
         return CORE_MPV.equals(core) ? "MPV" : "Exo";
     }
@@ -2447,17 +2431,6 @@ public class PlayerActivity extends TvActivity implements PlaybackBackend.Listen
     private int videoW, videoH, videoCount;
 
     /* ---------------------------------------------------------------- chrome */
-
-    private void toggleChrome() {
-        if (chromeVisible) {
-            ui.removeCallbacks(hideChrome);
-            setChromeVisible(false);
-        } else {
-            // 必须走 showChrome：直接 setChromeVisible(true) 不会安排隐藏，
-            // 控制层就再也不会自己消失。
-            showChrome();
-        }
-    }
 
     private void showChrome() {
         boolean wasVisible=chromeVisible;

@@ -3,7 +3,6 @@ package com.yamada.embypocket;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.util.ArrayList;
-import java.util.List;
 
 /** Resolves the next configured item using the server's Movie/Episode inventory only. */
 final class KeepAliveCatalog {

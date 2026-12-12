@@ -7,8 +7,6 @@ import android.content.Intent;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.util.LinkedHashMap;
-import java.util.Map;
 
 /**
  * Playback entry point for the native UI.

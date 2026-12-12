@@ -1,11 +1,8 @@
 package com.yamada.embypocket;
 
 import android.app.Activity;
-import android.view.inputmethod.InputMethodManager;
 import android.content.Context;
-import android.text.Editable;
 import android.text.InputType;
-import android.text.TextWatcher;
 import android.view.KeyEvent;
 import android.widget.EditText;
 import android.widget.Switch;
@@ -1576,10 +1573,6 @@ public final class SettingsPage extends FrameLayout {
             android.graphics.Rect rect=new android.graphics.Rect();target.getDrawingRect(rect);target.requestRectangleOnScreen(rect,true);
         }});
         return focused;
-    }
-
-    private void pickDavPreset(final android.widget.EditText dir){
-        GlassSheet.showItems(activity,"WebDAV 目录","选择备份目录",new String[]{"/BP-PLAYER","/Hills","/CapyPlayer"},w->{if(w>=0&&w<DAV_PRESETS.length)dir.setText("/"+DAV_PRESETS[w]);});
     }
 
     private android.widget.EditText plainField(String value,String hint){

@@ -1,7 +1,6 @@
 package com.yamada.embypocket;
 
 import android.content.Context;
-import android.graphics.Canvas;
 import android.graphics.Typeface;
 import android.os.Handler;
 import android.os.Looper;
@@ -907,14 +906,6 @@ final class HomePage extends ScrollView {
             java.io.File f = HomeCache.file(host.ctx(), server);
             if (f != null && f.exists()) f.delete();
         } catch (Throwable ignored) {}
-    }
-
-    private LinearLayout.LayoutParams weighted(int slot, int columns) {
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        int gap = cardGap();
-        lp.leftMargin = slot == 0 ? 0 : gap / 2;
-        lp.rightMargin = slot == columns - 1 ? 0 : gap - gap / 2;
-        return lp;
     }
 
     private static String imageTag(JSONObject it, String type) {
